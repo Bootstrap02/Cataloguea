@@ -8,6 +8,22 @@
 const DEFAULT_DELAYS = [0, 3000, 8000];
 
 const { teamOptionOdds } = require('./rulesEngine');
+const { topQuarterAverage } = require('./percentile');
+
+// { TEAM: { OPTION_ID: [odds...] } } -> { TEAM: { OPTION_ID: percentile } }: the average of the highest quarter of the odds (9 of 35 in
+// Kings Champions, 10 of 38 elsewhere). Only options whose odds cover at least 90% of a season get one, so a half-read season never
+// produces a percentile. This small table is what the results recorder downloads (the odds themselves stay in the backend).
+function percentilesFrom(table, league, minShare = 0.9) {
+  const out = {};
+  for (const [team, options] of Object.entries(table || {})) {
+    for (const [optionId, list] of Object.entries(options)) {
+      if (list.length < Math.ceil(league.weeks * minShare)) continue;
+      const value = topQuarterAverage(list);
+      if (value !== null) (out[team] || (out[team] = {}))[optionId] = value;
+    }
+  }
+  return out;
+}
 
 function createHttp({ url, key, fetchImpl = globalThis.fetch, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), timeoutMs = 75000, delaysMs = DEFAULT_DELAYS }) {
   const base = String(url).replace(/\/+$/, '');
@@ -76,7 +92,8 @@ function createOddsUploader({ url, key, league, store, log = () => {}, fetchImpl
       if (finished && finished.recorded.every((week) => entry.weeks.includes(week))) {
         // the table the owner looks at: every team and every stake option with its odds, week by week
         const table = teamOptionOdds(store.readCycle(cycleId));
-        const answer = await request('POST', '/betking/odds/complete', { league: league.key, cycleId, weeks: finished.recorded, missing: finished.missing || [], partial: Boolean(finished.partial), table });
+        const percentiles = percentilesFrom(table, league);
+        const answer = await request('POST', '/betking/odds/complete', { league: league.key, cycleId, weeks: finished.recorded, missing: finished.missing || [], partial: Boolean(finished.partial), table, percentiles });
         if (answer.status === 200) { entry.completeSent = true; log(`  [upload ${league.key}] cycle ${cycleId.slice(0, 16)} uploaded and marked COMPLETE (${finished.recorded.length} rounds).`); }
         else log(`  [upload ${league.key}] could not mark the cycle complete (${answer.status} ${answer.body?.message || ''}); it will be tried again.`);
       }
@@ -119,4 +136,4 @@ async function pullLatestOdds({ url, key, league, store, log = () => {}, fetchIm
   return { changed: added, ok: true, cycleId: body.cycleId };
 }
 
-module.exports = { createOddsUploader, pullLatestOdds, createHttp, fixturesByWeek, weeksToRecords };
+module.exports = { createOddsUploader, pullLatestOdds, createHttp, fixturesByWeek, weeksToRecords, percentilesFrom };

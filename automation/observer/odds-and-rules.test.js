@@ -181,13 +181,13 @@ test('the hunter runs a whole cycle with a fake page: waits, collects 3 weeks, f
 });
 
 test('a week with a missing selection is not stored (it is tried again next visit)', () => {
-  const league = { ...resolveLeagues('bundesliga')[0] };
+  const league = { ...resolveLeagues('champions')[0] };
   const reader = fakeReader([1]);
   return reader.readOdds(league, [1]).then((fixtures) => {
     assert.deepEqual(completeWeeks(fixtures, league), [1]);
     delete fixtures[0].odds.CS['6-0'];
     assert.deepEqual(completeWeeks(fixtures, league), []);
-    assert.equal(league.perRound, 9);
+    assert.equal(league.perRound, 18);
   });
 });
 
@@ -329,9 +329,9 @@ test('the corrected timing: 3-minute rounds, 4 rounds on screen, a window of 10 
   const leagues = resolveLeagues();
   const byKey = Object.fromEntries(leagues.map((league) => [league.key, league]));
   assert.equal(byKey.epl.weeks * byKey.epl.roundMin, 114, 'a season is 114 minutes');
-  assert.equal(byKey.bundesliga.weeks * byKey.bundesliga.roundMin, 51);
-  assert.deepEqual([byKey.epl.everyMin, byKey.laliga.everyMin, byKey.seriea.everyMin, byKey.bundesliga.everyMin], [25, 25, 25, 12]);
-  assert.deepEqual([byKey.epl.watchEverySec, byKey.laliga.watchEverySec, byKey.seriea.watchEverySec, byKey.bundesliga.watchEverySec], [20, 20, 20, 10]);
+  assert.equal(byKey.champions.weeks * byKey.champions.roundMin, 105);
+  assert.deepEqual([byKey.epl.everyMin, byKey.laliga.everyMin, byKey.seriea.everyMin, byKey.champions.everyMin], [25, 25, 25, 25]);
+  assert.deepEqual([byKey.epl.watchEverySec, byKey.laliga.watchEverySec, byKey.seriea.watchEverySec, byKey.champions.watchEverySec], [20, 20, 20, 20]);
   for (const league of leagues) {
     assert.ok(league.everyMin < 10 * league.roundMin, 'the results interval is inside the window of the last 10 rounds');
     assert.ok(league.watchEverySec < league.roundMin * 60, 'the collector looks more than once per round, so no round is missed');
@@ -384,25 +384,25 @@ test('the chart has at most the last 12 seasons as columns', () => {
 test('every league has its full team list and a name for every team', () => {
   const { NAMES } = require('./leagues');
   const sizes = Object.fromEntries(resolveLeagues().map((league) => [league.key, league.teams.length]));
-  assert.deepEqual(sizes, { epl: 20, laliga: 20, seriea: 20, bundesliga: 18 });
+  assert.deepEqual(sizes, { epl: 20, laliga: 20, seriea: 20, champions: 36 });
   for (const league of resolveLeagues()) {
     for (const team of league.teams) assert.ok(NAMES[league.key][team], `${league.key} ${team} has a name`);
     assert.equal(Object.keys(NAMES[league.key]).length, league.teams.length, `${league.key}: no extra names`);
   }
   assert.equal(NAMES.laliga.LEV, 'Levante');
-  assert.equal(NAMES.bundesliga.LEV, 'Bayer Leverkusen', 'the same code is a different team in another league');
+  assert.equal(NAMES.champions.SLB, 'Benfica');
 });
 
 test('the percentile table has a row for every team and stake option, with the right status', () => {
   const { buildPercentileTable, tableToCsv, signalsFrom } = require('./rulesEngine');
-  const league = { ...resolveLeagues('bundesliga')[0], weeks: 3, perRound: 1 };
+  const league = { ...resolveLeagues('champions')[0], weeks: 3, perRound: 1 };
   const seasons = { 1: { complete: true, partial: false, gaps: [] }, 2: { complete: true, partial: false, gaps: [] } };
   const matches = [];
-  for (const season of [1, 2]) for (let week = 1; week <= 3; week += 1) matches.push(match('BMU', 'HOF', [0, 0], [0, 0], season, week));
+  for (const season of [1, 2]) for (let week = 1; week <= 3; week += 1) matches.push(match('BMU', 'RBL', [0, 0], [0, 0], season, week));
   const records = [];
   const add = (week, home, away, odds) => { for (const [sel, odd] of Object.entries(odds)) records.push({ week, home, away, group: 'HTFT', sel, odd }); };
-  add(1, 'BMU', 'HOF', { '1/X': 10, '2/X': 11, '1/2': 30, '2/1': 40 });
-  add(2, 'HOF', 'BMU', { '1/X': 12, '2/X': 13, '1/2': 31, '2/1': 41 });
+  add(1, 'BMU', 'RBL', { '1/X': 10, '2/X': 11, '1/2': 30, '2/1': 40 });
+  add(2, 'RBL', 'BMU', { '1/X': 12, '2/X': 13, '1/2': 31, '2/1': 41 });
   add(3, 'BMU', 'BVB', { '1/X': 14, '2/X': 15, '1/2': 32, '2/1': 42 });
   const rows = buildPercentileTable({ league, matches, state: { seasons }, oddsRecords: records, rules: RULES });
   const bmu1x = rows.find((row) => row.team === 'BMU' && row.optionId === 'HTFT_1X');
@@ -412,11 +412,22 @@ test('the percentile table has a row for every team and stake option, with the r
   assert.equal(bmu1x.percentile, 14);
   assert.deepEqual([bmu1x.band, bmu1x.seasons, bmu1x.stake, bmu1x.missed, bmu1x.status], [0, 2, 500, 2, 'TRIGGERED']);
   assert.equal(bmu1x.seasonsToGo, 0);
-  const hof = rows.find((row) => row.team === 'HOF' && row.optionId === 'HTFT_12');
+  const hof = rows.find((row) => row.team === 'RBL' && row.optionId === 'HTFT_12');
   assert.ok(hof, 'every team in the odds gets a row for each option that has odds');
   assert.equal(rows.some((row) => row.status === 'odds incomplete'), true, 'a team with fewer odds than a season is marked incomplete, never triggered');
   assert.ok(signalsFrom(rows).every((row) => row.status === 'TRIGGERED'));
   const csv = tableToCsv(rows);
   assert.match(csv.split('\n')[0], /^league,team,team_name,option_id,option,odds_count,percentile,band,seasons_needed,stake_target/);
-  assert.match(csv, /bundesliga,BMU,Bayern Munich,HTFT_1X,/);
+  assert.match(csv, /champions,BMU,Bayern Munich,HTFT_1X,/);
+});
+
+test('percentilesFrom: the highest quarter of a team\'s odds (9 of 35 in Champions), and nothing for a half-read season', () => {
+  const { percentilesFrom } = require('./oddsTransfer');
+  const [champions] = resolveLeagues('champions');
+  const full = Array.from({ length: 35 }, (_, i) => i + 1);            // 1..35: the 9 biggest are 27..35, their average is 31
+  const table = { RMA: { 'CS_6-0': full, HTFT_1X: full.slice(0, 20) }, BAR: { 'CS_6-0': full } };
+  const result = percentilesFrom(table, champions);
+  assert.equal(result.RMA['CS_6-0'], 31);
+  assert.equal(result.BAR['CS_6-0'], 31);
+  assert.equal(result.RMA.HTFT_1X, undefined, '20 of 35 odds is less than 90% of a season: no percentile');
 });
