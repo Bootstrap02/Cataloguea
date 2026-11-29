@@ -19,7 +19,7 @@ const page = (...weeks) => parseResultsCards(`Standings Results ${weeks.map((wee
 
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'observer-'));
 const laliga = resolveLeagues('laliga')[0];
-const bundesliga = resolveLeagues('bundesliga')[0];
+const champions = resolveLeagues('champions')[0];
 
 test('one real card from the recording is read completely', () => {
   const [one] = parseResultsCards(`Kings Liga Standings Results ${WEEK28}`);
@@ -83,11 +83,11 @@ test('week 38 completes the season and week 1 starts the next one', () => {
   assert.ok(rollover.events.some((e) => e.type === 'season-started' && e.season === 2 && e.firstWeek === 1));
 });
 
-test('the Bundesliga season has 34 weeks', () => {
-  const store = createObserverStore({ dir: tempDir(), league: bundesliga });
-  const result = store.ingest(page(34, 33));
+test('the Champions season has 35 weeks', () => {
+  const store = createObserverStore({ dir: tempDir(), league: champions });
+  const result = store.ingest(page(35, 34));
   assert.ok(result.events.some((e) => e.type === 'season-complete'));
-  assert.equal(bundesliga.everyMin, 12);
+  assert.equal(champions.weeks, 35);
   assert.equal(laliga.everyMin, 25);
 });
 
@@ -119,14 +119,15 @@ test('a card of another league is recognised and refused', () => {
   assert.equal(belongsToLeague(seriea, parseResultsCards('League: 7 Week 3 HT FT 18:00 1 JUV - MIL 1 - 0 2 - 0 2 INT - NAP 0 - 0 1 - 1')[0]), true);
 });
 
-test('a Bundesliga round has 9 matches and counts as complete with 9', () => {
-  const [bundesliga] = resolveLeagues('bundesliga');
-  const rows = ['BMU - HOF 1 - 2 1 - 3', 'BRE - LEV 0 - 0 0 - 2', 'RBL - ELV 3 - 0 3 - 1', 'BVB - PAD 2 - 1 2 - 1', 'FRA - MGB 1 - 0 3 - 0', 'AUG - STU 1 - 2 1 - 4', 'HSV - FRE 0 - 2 1 - 3', 'KOE - MNZ 0 - 1 2 - 1', 'SCH - UBE 0 - 0 0 - 0'];
-  const text = `League: 53169125 Week 16 HT FT 18:13 ${rows.map((row, i) => `${i + 1} ${row}`).join(' ')}`;
+test('a Champions round has 18 matches and counts as complete with 18', () => {
+  const [league] = resolveLeagues('champions');
+  const rows = [];
+  for (let i = 0; i < 36; i += 2) rows.push(`${league.teams[i]} - ${league.teams[i + 1]} 1 - 0 2 - 1`);
+  const text = `League: 54970756 Week 32 HT FT 18:13 ${rows.map((row, n) => `${n + 1} ${row}`).join(' ')}`;
   const [asTen] = parseResultsCards(text);
-  const [asNine] = parseResultsCards(text, { rowsPerRound: bundesliga.perRound });
+  const [asEighteen] = parseResultsCards(text, { rowsPerRound: league.perRound });
   assert.equal(asTen.complete, false, 'with the default of 10 the round would have been refused');
-  assert.equal(asNine.complete, true);
-  assert.equal(asNine.rows.length, 9);
-  assert.equal(bundesliga.perRound, 9);
+  assert.equal(asEighteen.complete, true);
+  assert.equal(asEighteen.rows.length, 18);
+  assert.equal(league.perRound, 18);
 });

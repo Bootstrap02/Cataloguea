@@ -189,7 +189,7 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
           const old = found.get(id);
           if (!old || (!old.complete && card.complete)) found.set(id, card);
         }
-        if ([...found.values()].filter((card) => card.complete).length >= 10) break;   // the window keeps the last 10 rounds
+        if ([...found.values()].filter((card) => card.complete).length >= (league.window || 10)) break;   // the window keeps the last 10 rounds
         const moved = await scrollStep();
         if (!moved.moved) break;
         await wait(350);
