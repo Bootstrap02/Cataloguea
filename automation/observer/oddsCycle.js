@@ -44,13 +44,21 @@ function planVisit(state, { weeksOnScreen: seen, now, totalWeeks = 38 }) {
     s.recorded = [];
     order = order.slice(first);   // only the new season: weeks before the 1 belong to the old one
   }
+  // A week that cannot exist yet is a stale or mixed-up strip (right after week 1 the page showed weeks 36-38 of the OLD season):
+  // the page shows only about 4 rounds ahead and a round starts every 3 minutes, so a new week can be at most 4 + (minutes since the
+  // last recording / 3) beyond the highest week already in the cycle. Anything further is ignored until it is really there.
+  if (s.status === 'collecting' && s.recorded.length) {
+    const minutes = s.lastAt ? Math.max(0, (now.getTime() - Date.parse(s.lastAt)) / 60000) : 0;
+    const limit = Math.max(...s.recorded) + 5 + Math.floor(minutes / 3);
+    order = order.filter((week) => week <= limit);
+  }
   return { state: s, record: order.filter((week) => !s.recorded.includes(week)) };
 }
 
 function markRecorded(state, weeks, totalWeeks, now) {
   const recorded = [...new Set([...state.recorded, ...weeks])].sort((a, b) => a - b);
   const finished = recorded.length >= totalWeeks;
-  return { ...state, recorded, status: finished ? 'done' : state.status, missing: finished ? [] : state.missing, partial: finished ? false : state.partial, completedAt: finished ? now.toISOString() : state.completedAt || null, updatedAt: now.toISOString() };
+  return { ...state, recorded, status: finished ? 'done' : state.status, missing: finished ? [] : state.missing, partial: finished ? false : state.partial, completedAt: finished ? now.toISOString() : state.completedAt || null, lastAt: now.toISOString(), updatedAt: now.toISOString() };
 }
 
 module.exports = { planVisit, markRecorded, startRun, RESUME_WITHIN_MS };

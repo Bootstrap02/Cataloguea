@@ -1,9 +1,13 @@
-// ONE RUN of the results recorder (no browser inside, so it can be tested):
-//   1. ask the backend for the tallies and the percentiles (started at once; the browser work does not wait for it)
-//   2. read every league's Results window  (readLeague(league) -> the round cards, newest first)
-//   3. add the new rounds to each tally, work out the signals
-//   4. send the new rounds and the updated tallies to the backend
-// Nothing runs afterwards: the program ends and the owner starts it again when he wants.
+// THE RESULTS RECORDER, LOCAL FIRST.
+//   runCycle   one run: read every league's Results window, add the new rounds, judge the signals. It uses ONLY files on this
+//              computer and never calls the backend. Everything it learns is saved here:
+//                tally-<league>.json      the running tally (see tally.js)
+//                results-<league>.ndjson  every round it has read, one line each (kept for analysis, and what upload sends)
+//                percentiles.json         the odds percentiles downloaded earlier by pullPercentiles
+//                sync-<league>.json       how many lines of the results file the backend already has
+//   uploadAll  the only thing that sends results to the backend (the U key / `upload`)
+//   pullAll    the other way: make this computer's data the backend's (a new laptop, or a fresh start from the backend)
+//   pullPercentiles  download the odds percentiles that the odds collector (Catalogueb) uploaded
 const fs = require('node:fs');
 const path = require('node:path');
 const { newTally, applyCard } = require('./tally');
@@ -11,49 +15,40 @@ const { computeSignals, describeSignal } = require('./signals');
 
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { return fallback; } };
 const writeJson = (file, value) => { const temporary = `${file}.tmp`; fs.writeFileSync(temporary, `${JSON.stringify(value)}\n`); fs.renameSync(temporary, file); };
+const files = (dir, key) => ({ tally: path.join(dir, `tally-${key}.json`), results: path.join(dir, `results-${key}.ndjson`), sync: path.join(dir, `sync-${key}.json`) });
+const readLines = (file) => { try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch (error) { return []; } };
 
-// Which tally does this run start from? remote = { version, tally } | null (backend has none) ; local = what this computer kept.
-//   * the backend's tally wins, except when this computer holds changes the backend never received (same base version)
-//   * a backend that was wiped (empty) means a new day: whatever is kept here is old and is not used
-//   * a backend that could not be reached (remoteDown) falls back to the copy kept here
-function chooseBase({ league, remote, remoteDown, local }) {
-  if (remoteDown) return local?.tally ? { tally: local.tally, baseVersion: local.baseVersion ?? 0, source: 'local copy (backend not reached)' } : { tally: newTally(league), baseVersion: 0, source: 'new (backend not reached)' };
-  if (remote) {
-    if (local?.unsent && local.baseVersion === remote.version) return { tally: local.tally, baseVersion: remote.version, source: 'local copy with changes the backend never received' };
-    return { tally: remote.tally, baseVersion: remote.version, source: 'backend' };
+function loadTally(dir, league) {
+  const saved = readJson(files(dir, league.key).tally, null);
+  return saved?.tally ? { tally: saved.tally, baseVersion: saved.baseVersion || 0, exists: true } : { tally: newTally(league), baseVersion: 0, exists: false };
+}
+const saveTally = (dir, league, tally, baseVersion, now) => writeJson(files(dir, league.key).tally, { baseVersion, savedAt: now().toISOString(), tally });
+const loadPercentiles = (dir) => readJson(path.join(dir, 'percentiles.json'), null);
+
+// rounds read here that the backend does not have yet, per league
+function unsentCounts(dir, leagues) {
+  const out = {};
+  for (const league of leagues) {
+    const f = files(dir, league.key);
+    out[league.key] = Math.max(0, readLines(f.results).length - (readJson(f.sync, { uploadedLines: 0 }).uploadedLines || 0));
   }
-  if (local?.unsent && local.baseVersion === 0) return { tally: local.tally, baseVersion: 0, source: 'local copy with changes the backend never received' };
-  return { tally: newTally(league), baseVersion: 0, source: 'new' };
+  return out;
 }
 
-async function runCycle({ leagues, readLeague, request, dir, rules, log = console.log, now = () => new Date() }) {
+async function runCycle({ leagues, readLeague, dir, rules, log = console.log, now = () => new Date() }) {
   fs.mkdirSync(dir, { recursive: true });
-  // 1. the backend answers while the browser works
-  const remotePromise = request ? Promise.all([request('GET', '/betking/results'), request('GET', '/betking/odds/percentiles')]) : Promise.resolve(null);
-
-  // 2. the leagues, one after the other
-  const reads = {};
-  for (const league of leagues) {
-    try { reads[league.key] = { cards: await readLeague(league) }; log(`  [${league.key}] read ${reads[league.key].cards.length} round(s) from the Results window.`); } catch (error) { reads[league.key] = { error: String(error.message).split('\n')[0] }; log(`  [${league.key}] could not be read: ${reads[league.key].error}`); }
-  }
-
-  const [resultsAnswer, percentileAnswer] = (await remotePromise) || [null, null];
-  const remoteDown = request ? !(resultsAnswer && resultsAnswer.status === 200) : true;
-  if (request && remoteDown) log(`  The backend did not answer (${resultsAnswer?.status ?? 'no answer'}): this run uses the copy kept on this computer and sends nothing.`);
-  const percentilesByLeague = percentileAnswer?.status === 200 ? (percentileAnswer.body?.leagues || {}) : {};
-  if (request && !remoteDown && percentileAnswer?.status !== 200) log('  The percentiles could not be fetched: no signals can be judged this run.');
+  const stored = loadPercentiles(dir);
+  if (!stored) log('  No percentiles are saved on this computer yet, so no signal can be judged. Run:  bash run.sh pull-odds  (after the odds collector has uploaded a season).');
+  else log(`  Percentiles saved here: downloaded ${stored.pulledAt || '?'}.`);
 
   const report = { leagues: {}, signals: [], waiting: 0, noOdds: 0, failed: [] };
   for (const league of leagues) {
-    const read = reads[league.key];
-    if (read.error) { report.failed.push(league.key); continue; }
-    const localFile = path.join(dir, `tally-${league.key}.json`);
-    const local = readJson(localFile, null);
-    const base = chooseBase({ league, remote: resultsAnswer?.body?.leagues?.[league.key] || null, remoteDown, local });
-    const tally = JSON.parse(JSON.stringify(base.tally));
+    let cards;
+    try { cards = await readLeague(league); log(`  [${league.key}] read ${cards.length} round(s) from the Results window.`); } catch (error) { report.failed.push(league.key); log(`  [${league.key}] could not be read: ${String(error.message).split('\n')[0]}`); continue; }
 
-    // oldest first; the cards were read newest first
-    const ordered = [...read.cards].filter((card) => card.complete).reverse();
+    const base = loadTally(dir, league);
+    const tally = JSON.parse(JSON.stringify(base.tally));
+    const ordered = [...cards].filter((card) => card.complete).reverse();   // oldest first; the window gives newest first
     const applied = [];
     const events = [];
     for (const card of ordered) {
@@ -68,42 +63,100 @@ async function runCycle({ leagues, readLeague, request, dir, rules, log = consol
       if (event.type === 'season-not-counted') log(`  [${league.key}] season ${event.season} finished but does NOT count (${event.partial ? 'started after week 1' : 'weeks were missing'}).`);
     }
 
-    const found = computeSignals({ tally, league, percentiles: percentilesByLeague[league.key]?.percentiles, rules });
+    // saved on this computer, nothing else
+    const f = files(dir, league.key);
+    if (applied.length) fs.appendFileSync(f.results, `${applied.map((card) => JSON.stringify({ league: league.key, leagueId: String(card.leagueId), week: card.week, savedAt: now().toISOString(), matches: card.rows.map((row) => ({ home: row.home, away: row.away, ht: row.ht, ft: row.ft })) })).join('\n')}\n`);
+    saveTally(dir, league, tally, base.baseVersion, now);
+
+    const found = computeSignals({ tally, league, percentiles: stored?.leagues?.[league.key]?.percentiles, rules });
     report.signals.push(...found.signals);
     report.waiting += found.waiting.length;
     report.noOdds += found.noOdds.length;
-
-    // 4. send: the new rounds first, then the tally. Nothing is sent when the backend was not reached.
-    let sent = false;
-    let version = base.baseVersion;
-    if (!remoteDown) {
-      let ok = true;
-      for (let i = 0; i < applied.length && ok; i += 40) {
-        const part = applied.slice(i, i + 40).map((card) => ({ leagueId: String(card.leagueId), week: card.week, matches: card.rows.map((row) => ({ home: row.home, away: row.away, ht: row.ht, ft: row.ft })) }));
-        const answer = await request('POST', '/betking/results/weeks', { league: league.key, weeks: part });
-        if (answer.status !== 200) { ok = false; log(`  [${league.key}] the new rounds were not stored (${answer.status} ${answer.body?.message || ''}).`); }
-      }
-      if (ok) {
-        const answer = await request('PUT', `/betking/results/tally/${league.key}`, { tally, baseVersion: base.baseVersion });
-        if (answer.status === 200) { sent = true; version = answer.body.version; } else log(`  [${league.key}] the tally was not saved (${answer.status} ${answer.body?.message || ''}). It is kept on this computer.`);
-      }
-    }
-    writeJson(localFile, { baseVersion: version, unsent: !sent, savedAt: now().toISOString(), tally });
-    report.leagues[league.key] = { source: base.source, added: applied.length, season: tally.season, week: tally.lastWeek, weeks: league.weeks, sent, signals: found.signals.length };
-    log(`  [${league.key}] ${applied.length} new round(s); season ${tally.season}, week ${tally.lastWeek}/${league.weeks}; started from: ${base.source}; ${sent ? 'sent to the backend' : 'NOT sent'}.`);
+    report.leagues[league.key] = { added: applied.length, season: tally.season, week: tally.lastWeek, weeks: league.weeks, signals: found.signals.length };
+    log(`  [${league.key}] ${applied.length} new round(s); season ${tally.season}, week ${tally.lastWeek}/${league.weeks}. Saved on this computer.`);
   }
 
-  // the verdict, on the terminal
   log('');
   if (report.signals.length) {
     log(`*** ${report.signals.length} SIGNAL(S) READY TO PLACE ***\u0007`);
     for (const signal of report.signals) for (const line of describeSignal(signal)) log(line);
   } else log('No signal this time.');
   if (report.waiting) log(`${report.waiting} option(s) have missed some seasons but not enough for their percentile yet.`);
-  if (report.noOdds) log(`${report.noOdds} option(s) have missed 2+ seasons but have no percentile (the odds are not in the backend yet).`);
+  if (report.noOdds) log(`${report.noOdds} option(s) have missed 2+ seasons but have no percentile saved here.`);
   if (report.failed.length) log(`NOT READ this time: ${report.failed.join(', ')}. Run again soon: the window keeps only about 30 minutes.`);
+  report.unsent = unsentCounts(dir, leagues);
+  const waitingToSend = Object.values(report.unsent).reduce((a, b) => a + b, 0);
+  log(`Not yet sent to the backend: ${waitingToSend} round(s). (Press U at the end of a run, or:  bash run.sh upload)`);
   writeJson(path.join(dir, 'last-run.json'), { at: now().toISOString(), ...report });
   return report;
 }
 
-module.exports = { runCycle, chooseBase };
+// Send what this computer holds to the backend. The rounds first (they can be sent twice without harm), then the tally.
+async function uploadAll({ leagues, request, dir, log = console.log, force = false, now = () => new Date() }) {
+  const summary = { sent: 0, leagues: {}, conflicts: [] };
+  for (const league of leagues) {
+    const f = files(dir, league.key);
+    const local = loadTally(dir, league);
+    if (!local.exists) { log(`  [${league.key}] nothing saved here yet.`); continue; }
+    const lines = readLines(f.results);
+    const sync = readJson(f.sync, { uploadedLines: 0 });
+    const pending = lines.slice(sync.uploadedLines || 0).map((line) => JSON.parse(line));
+    let ok = true;
+    for (let i = 0; i < pending.length && ok; i += 40) {
+      const part = pending.slice(i, i + 40).map((row) => ({ leagueId: row.leagueId, week: row.week, matches: row.matches }));
+      const answer = await request('POST', '/betking/results/weeks', { league: league.key, weeks: part });
+      if (answer.status !== 200) { ok = false; log(`  [${league.key}] the rounds were not stored (${answer.status || 'no answer'} ${answer.body?.message || ''}).`); }
+    }
+    if (!ok) continue;
+    let version = local.baseVersion;
+    let answer = await request('PUT', `/betking/results/tally/${league.key}`, { tally: local.tally, baseVersion: version });
+    if (answer.status === 409 && force) {
+      const current = await request('GET', '/betking/results');
+      version = current.body?.leagues?.[league.key]?.version || 0;
+      answer = await request('PUT', `/betking/results/tally/${league.key}`, { tally: local.tally, baseVersion: version });
+    }
+    if (answer.status === 409) { summary.conflicts.push(league.key); log(`  [${league.key}] the backend holds a different version (another computer saved, or it was wiped). Nothing was overwritten. To replace the backend with THIS computer's data: bash run.sh upload --force   To take the backend's data instead: bash run.sh pull`); continue; }
+    if (answer.status !== 200) { log(`  [${league.key}] the tally was not saved (${answer.status || 'no answer'} ${answer.body?.message || ''}).`); continue; }
+    saveTally(dir, league, local.tally, answer.body.version, now);
+    writeJson(f.sync, { uploadedLines: lines.length });
+    summary.sent += pending.length;
+    summary.leagues[league.key] = { rounds: pending.length, version: answer.body.version };
+    log(`  [${league.key}] sent ${pending.length} round(s); the backend is now at version ${answer.body.version}.`);
+  }
+  return summary;
+}
+
+// Make this computer's saved data the backend's (for a new laptop). Local results files of those leagues are reset: the backend has them.
+async function pullAll({ leagues, request, dir, log = console.log, now = () => new Date() }) {
+  fs.mkdirSync(dir, { recursive: true });
+  const answer = await request('GET', '/betking/results');
+  if (answer.status !== 200) { log(`  The backend did not answer (${answer.status || 'no answer'}).`); return { ok: false }; }
+  for (const league of leagues) {
+    const f = files(dir, league.key);
+    for (const file of [f.tally, f.results, f.sync]) fs.rmSync(file, { force: true });
+    const remote = answer.body?.leagues?.[league.key];
+    if (remote) { saveTally(dir, league, remote.tally, remote.version, now); writeJson(f.sync, { uploadedLines: 0 }); log(`  [${league.key}] downloaded: season ${remote.tally.season}, week ${remote.tally.lastWeek}/${league.weeks} (backend version ${remote.version}).`); } else log(`  [${league.key}] the backend has none: starting empty.`);
+  }
+  return { ok: true };
+}
+
+async function pullPercentiles({ request, dir, log = console.log, now = () => new Date() }) {
+  fs.mkdirSync(dir, { recursive: true });
+  const answer = await request('GET', '/betking/odds/percentiles');
+  if (answer.status !== 200) { log(`  The backend did not answer (${answer.status || 'no answer'}).`); return { ok: false }; }
+  const leagues = answer.body?.leagues || {};
+  writeJson(path.join(dir, 'percentiles.json'), { pulledAt: now().toISOString(), leagues });
+  const keys = Object.keys(leagues);
+  if (!keys.length) log('  The backend has no percentiles yet: the odds collector has not finished a season of odds for any league.');
+  for (const key of keys) log(`  [${key}] percentiles from odds cycle ${leagues[key].cycleId}${leagues[key].partial ? ' (PARTIAL: some weeks missing)' : ''}, finished ${leagues[key].completedAt || '?'}.`);
+  return { ok: true, leagues: keys };
+}
+
+// the morning wipe, local side: every result, tally and sync file kept here (the downloaded percentiles stay)
+function clearLocal(dir) {
+  let removed = 0;
+  try { for (const file of fs.readdirSync(dir)) if (/^(tally|results|sync)-.*\.(json|ndjson)$/.test(file) || file === 'last-run.json') { fs.rmSync(path.join(dir, file)); removed += 1; } } catch (error) { /* nothing there */ }
+  return removed;
+}
+
+module.exports = { runCycle, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts, loadTally };

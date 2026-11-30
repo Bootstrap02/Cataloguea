@@ -431,3 +431,18 @@ test('percentilesFrom: the highest quarter of a team\'s odds (9 of 35 in Champio
   assert.equal(result.BAR['CS_6-0'], 31);
   assert.equal(result.RMA.HTFT_1X, undefined, '20 of 35 odds is less than 90% of a season: no percentile');
 });
+
+test('after week 1 of a new season, weeks 36-38 still on the page (the old season) are not recorded into the new cycle', () => {
+  const { planVisit, markRecorded } = require('./oddsCycle');
+  const t0 = new Date('2026-11-29T06:42:00Z');
+  const first = planVisit({ status: 'waiting', recorded: [] }, { weeksOnScreen: [36, 37, 38, 1], now: t0, totalWeeks: 38 });
+  assert.deepEqual(first.record, [1]);
+  const afterOne = markRecorded(first.state, [1], 38, t0);
+  const later = planVisit(afterOne, { weeksOnScreen: [36, 37, 38, 1], now: new Date(t0.getTime() + 60000), totalWeeks: 38 });
+  assert.deepEqual(later.record, [], 'weeks 36-38 cannot exist one minute after week 1');
+  const next = planVisit(afterOne, { weeksOnScreen: [1, 2, 3, 4], now: new Date(t0.getTime() + 60000), totalWeeks: 38 });
+  assert.deepEqual(next.record, [2, 3, 4]);
+  // a computer that slept for 30 minutes may meet weeks much further on, so the limit widens with the time passed
+  const slept = planVisit(afterOne, { weeksOnScreen: [11, 12, 13, 14], now: new Date(t0.getTime() + 30 * 60000), totalWeeks: 38 });
+  assert.deepEqual(slept.record, [11, 12, 13, 14]);
+});
