@@ -4,14 +4,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { resolveLeagues } = require('./leagues');
-const { runCycle, chooseBase } = require('./runCycle');
+const { runCycle, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts } = require('./runCycle');
 const { newTally } = require('./tally');
 const rules = JSON.parse(fs.readFileSync(path.join(__dirname, 'rules-of-engagement', 'rules.json'), 'utf8'));
 
 const [epl] = resolveLeagues('epl');
 const dirOf = () => fs.mkdtempSync(path.join(os.tmpdir(), 'run-'));
 const silent = () => {};
-const [A, B] = epl.teams;
+const [A] = epl.teams;
+const key = `${A}-${epl.teams[1]}`;
 
 // cards newest first, as the Results window gives them. Every match is 1-1 (nothing hits) unless `special` says otherwise.
 function cards(leagueId, from, to, special = {}) {
@@ -23,8 +24,10 @@ function cards(leagueId, from, to, special = {}) {
   }
   return out;
 }
+const run = (dir, read, extra = {}) => runCycle({ leagues: [epl], readLeague: async () => read, dir, rules, log: silent, ...extra });
+const savePercentiles = (dir, percentiles) => fs.writeFileSync(path.join(dir, 'percentiles.json'), JSON.stringify({ pulledAt: 'test', leagues: { epl: { cycleId: 'c1', percentiles } } }));
 
-// the backend, in memory: the same rules as the real routes (versioned tally, repeatable weeks)
+// the backend, in memory: versioned tally, repeatable weeks, percentiles
 function fakeBackend({ percentiles = {} } = {}) {
   const state = { tallies: {}, weeks: new Map(), down: false, calls: [] };
   const request = async (method, url, body) => {
@@ -45,68 +48,122 @@ function fakeBackend({ percentiles = {} } = {}) {
   return { state, request };
 }
 
-test('two runs: the second starts from the backend, adds the new rounds and signals what is missed and still open', async () => {
-  const backend = fakeBackend({ percentiles: { epl: { percentiles: { [A]: { 'CS_6-0': 10, 'CS_5-0': 30, 'CS_4-0': 10 } } } } });
-  const first = await runCycle({ leagues: [epl], readLeague: async () => cards('S1', 1, 38), request: backend.request, dir: dirOf(), rules, log: silent });
-  assert.equal(first.signals.length, 0);
-  // season 2 as a second run of the same folder... but with a FRESH folder, to prove the tally comes from the backend
-  const dir2 = dirOf();
-  await runCycle({ leagues: [epl], readLeague: async () => cards('S2', 1, 38), request: backend.request, dir: dir2, rules, log: silent });
-  assert.equal(backend.state.tallies.epl.tally.teams[A].missed['CS_6-0'], 2, 'run 2 started from run 1 through the backend (its folder was empty): two seasons counted');
+test('a run saves everything on this computer and never needs the backend', async () => {
+  const dir = dirOf();
+  const report = await run(dir, cards('S1', 1, 10));
+  assert.equal(report.leagues.epl.added, 10);
+  assert.ok(fs.existsSync(path.join(dir, 'tally-epl.json')));
+  assert.equal(fs.readFileSync(path.join(dir, 'results-epl.ndjson'), 'utf8').trim().split('\n').length, 10);
+  assert.equal(report.unsent.epl, 10);
+  const again = await run(dir, cards('S1', 1, 12));
+  assert.equal(again.leagues.epl.added, 2, 'only weeks 11 and 12 are new');
+  assert.equal(fs.readFileSync(path.join(dir, 'results-epl.ndjson'), 'utf8').trim().split('\n').length, 12);
+  assert.equal((await run(dir, cards('S1', 1, 12))).leagues.epl.added, 0);
 });
 
-test('a clean pair of seasons then a third begun: missed 2 -> signal at band 0, waiting at band 1, and a hit option is left out', async () => {
-  const backend = fakeBackend({ percentiles: { epl: { percentiles: { [A]: { 'CS_6-0': 10, 'CS_5-0': 30, 'CS_4-0': 10 } } } } });
+test('two seasons then a third begun: signal at band 0, waiting at band 1, and a hit option is left out (percentiles saved on this computer)', async () => {
   const dir = dirOf();
-  const season = (id) => async () => cards(id, 1, 38);
-  await runCycle({ leagues: [epl], readLeague: season('S1'), request: backend.request, dir, rules, log: silent });
-  await runCycle({ leagues: [epl], readLeague: season('S2'), request: backend.request, dir, rules, log: silent });
+  savePercentiles(dir, { [A]: { 'CS_6-0': 10, 'CS_5-0': 30, 'CS_4-0': 10 } });
+  await run(dir, cards('S1', 1, 38));
+  await run(dir, cards('S2', 1, 38));
   const lines = [];
-  const report = await runCycle({ leagues: [epl], readLeague: async () => cards('S3', 1, 5, { [`2|${A}`]: { ht: [0, 0], ft: [4, 0] } }), request: backend.request, dir, rules, log: (line) => lines.push(line) });
+  const report = await run(dir, cards('S3', 1, 5, { [`2|${A}`]: { ht: [0, 0], ft: [4, 0] } }), { log: (line) => lines.push(line) });
   const keys = report.signals.map((s) => `${s.team}|${s.optionId}`);
   assert.ok(keys.includes(`${A}|CS_6-0`), 'missed 2 seasons, percentile 10 (band 0 needs 2), still open');
   assert.ok(!keys.includes(`${A}|CS_5-0`), 'percentile 30 is band 1: needs 3 seasons');
   assert.ok(!keys.includes(`${A}|CS_4-0`), 'a 4-0 already showed up this season');
   assert.equal(report.signals.find((s) => s.optionId === 'CS_6-0').stake, 500);
   assert.ok(lines.some((line) => /SIGNAL/.test(line)));
-  assert.equal(backend.state.weeks.size, 38 + 38 + 5);
 });
 
-test('the same window read twice adds nothing the second time', async () => {
-  const backend = fakeBackend();
+test('without saved percentiles there is no signal, only a count and a hint', async () => {
   const dir = dirOf();
-  const read = async () => cards('S1', 1, 10);
-  const one = await runCycle({ leagues: [epl], readLeague: read, request: backend.request, dir, rules, log: silent });
-  const two = await runCycle({ leagues: [epl], readLeague: read, request: backend.request, dir, rules, log: silent });
-  assert.equal(one.leagues.epl.added, 10);
-  assert.equal(two.leagues.epl.added, 0);
+  await run(dir, cards('S1', 1, 38));
+  await run(dir, cards('S2', 1, 38));
+  const lines = [];
+  const report = await run(dir, cards('S3', 1, 3), { log: (line) => lines.push(line) });
+  assert.equal(report.signals.length, 0);
+  assert.ok(report.noOdds > 0);
+  assert.ok(lines.some((line) => /pull-odds/.test(line)));
 });
 
-test('backend down: the run still works from the local copy, sends nothing, and the next run sends it', async () => {
-  const backend = fakeBackend();
+test('upload (the U key) sends only the rounds the backend does not have, and the tally; a second upload sends nothing new', async () => {
   const dir = dirOf();
+  const backend = fakeBackend();
+  await run(dir, cards('S1', 1, 10));
+  assert.equal(backend.state.calls.length, 0, 'the run itself made no backend call');
+  const first = await uploadAll({ leagues: [epl], request: backend.request, dir, log: silent });
+  assert.equal(first.sent, 10);
+  assert.equal(backend.state.weeks.size, 10);
+  assert.equal(backend.state.tallies.epl.tally.lastWeek, 10);
+  await run(dir, cards('S1', 1, 14));
+  assert.equal(unsentCounts(dir, [epl]).epl, 4);
+  const second = await uploadAll({ leagues: [epl], request: backend.request, dir, log: silent });
+  assert.equal(second.sent, 4);
+  assert.equal(backend.state.weeks.size, 14);
+  assert.equal(backend.state.tallies.epl.version, 2);
+  assert.equal(unsentCounts(dir, [epl]).epl, 0);
+});
+
+test('upload when the backend is down changes nothing, and works later', async () => {
+  const dir = dirOf();
+  const backend = fakeBackend();
+  await run(dir, cards('S1', 1, 6));
   backend.state.down = true;
-  const down = await runCycle({ leagues: [epl], readLeague: async () => cards('S1', 1, 6), request: backend.request, dir, rules, log: silent });
-  assert.equal(down.leagues.epl.sent, false);
+  const failed = await uploadAll({ leagues: [epl], request: backend.request, dir, log: silent });
+  assert.equal(failed.sent, 0);
+  assert.equal(unsentCounts(dir, [epl]).epl, 6);
   backend.state.down = false;
-  const up = await runCycle({ leagues: [epl], readLeague: async () => cards('S1', 1, 12), request: backend.request, dir, rules, log: silent });
-  assert.equal(up.leagues.epl.sent, true);
-  assert.equal(up.leagues.epl.added, 6, 'only weeks 7-12 were new: the local copy had 1-6');
+  assert.equal((await uploadAll({ leagues: [epl], request: backend.request, dir, log: silent })).sent, 6);
+});
+
+test('a conflict (another laptop saved, or the backend was wiped) is reported, and --force overwrites', async () => {
+  const dir = dirOf();
+  const backend = fakeBackend();
+  await run(dir, cards('S1', 1, 5));
+  await uploadAll({ leagues: [epl], request: backend.request, dir, log: silent });
+  backend.state.tallies.epl = { version: 7, tally: { ...newTally(epl), season: 4 } };   // another computer saved in the meantime
+  await run(dir, cards('S1', 1, 8));
+  const refused = await uploadAll({ leagues: [epl], request: backend.request, dir, log: silent });
+  assert.deepEqual(refused.conflicts, ['epl']);
+  assert.equal(backend.state.tallies.epl.tally.season, 4, 'nothing was overwritten');
+  const forced = await uploadAll({ leagues: [epl], request: backend.request, dir, log: silent, force: true });
+  assert.equal(forced.conflicts.length, 0);
+  assert.equal(backend.state.tallies.epl.tally.lastWeek, 8);
+});
+
+test('pull makes this computer the backend\'s copy (a new laptop), then the next upload sends only new rounds', async () => {
+  const backend = fakeBackend();
+  const dirA = dirOf();
+  await run(dirA, cards('S1', 1, 9));
+  await uploadAll({ leagues: [epl], request: backend.request, dir: dirA, log: silent });
+  const dirB = dirOf();   // the other laptop: nothing saved
+  await pullAll({ leagues: [epl], request: backend.request, dir: dirB, log: silent });
+  const next = await run(dirB, cards('S1', 1, 12));
+  assert.equal(next.leagues.epl.added, 3, 'weeks 10-12 only: 1-9 came from the backend');
+  const sent = await uploadAll({ leagues: [epl], request: backend.request, dir: dirB, log: silent });
+  assert.equal(sent.sent, 3);
   assert.equal(backend.state.tallies.epl.tally.lastWeek, 12);
 });
 
-test('a league that cannot be read is reported and left alone; the others still go through', async () => {
-  const backend = fakeBackend();
-  const [, laliga] = resolveLeagues('epl,laliga');
-  const report = await runCycle({ leagues: [epl, laliga], readLeague: async (league) => { if (league.key === 'laliga') throw new Error('no league tab on the page'); return cards('S1', 1, 3); }, request: backend.request, dir: dirOf(), rules, log: silent });
-  assert.deepEqual(report.failed, ['laliga']);
-  assert.equal(report.leagues.epl.sent, true);
+test('pull-odds saves the percentiles here, and the wipe removes results but keeps them', async () => {
+  const dir = dirOf();
+  const backend = fakeBackend({ percentiles: { epl: { cycleId: 'c9', completedAt: 'x', percentiles: { [A]: { 'CS_6-0': 12 } } } } });
+  const pulled = await pullPercentiles({ request: backend.request, dir, log: silent });
+  assert.deepEqual(pulled.leagues, ['epl']);
+  await run(dir, cards('S1', 1, 4));
+  assert.ok(clearLocal(dir) >= 3);
+  assert.ok(!fs.existsSync(path.join(dir, 'tally-epl.json')));
+  assert.ok(fs.existsSync(path.join(dir, 'percentiles.json')));
 });
 
-test('the morning wipe: an emptied backend means the old local copy is not used', () => {
-  const stale = { baseVersion: 7, unsent: false, tally: { ...newTally(epl), season: 5 } };
-  assert.equal(chooseBase({ league: epl, remote: null, remoteDown: false, local: stale }).tally.season, 0);
-  assert.equal(chooseBase({ league: epl, remote: { version: 3, tally: { ...newTally(epl), season: 2 } }, remoteDown: false, local: { baseVersion: 2, unsent: true, tally: { ...newTally(epl), season: 9 } } }).tally.season, 2, 'the backend is newer than the unsent copy: the backend wins');
+test('a league that cannot be read is reported and left alone; the others are still saved', async () => {
+  const dir = dirOf();
+  const [, laliga] = resolveLeagues('epl,laliga');
+  const report = await runCycle({ leagues: [epl, laliga], readLeague: async (league) => { if (league.key === 'laliga') throw new Error('no league tab on the page'); return cards('S1', 1, 3); }, dir, rules, log: silent });
+  assert.deepEqual(report.failed, ['laliga']);
+  assert.ok(fs.existsSync(path.join(dir, 'tally-epl.json')));
+  assert.ok(!fs.existsSync(path.join(dir, 'tally-laliga.json')));
 });
 
 test('the percentile bands read as the owner says them: 0-16 = 2 seasons, 17-24 = 3, 25-32 = 4 ...', () => {

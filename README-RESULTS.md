@@ -1,25 +1,31 @@
-# Results recorder: one run at a time
+# Results recorder: local first
 
-`bash start-results.sh` (or `node results-run.js`) does ONE complete cycle and ends. You decide when to start it; start it again
-within about 30 minutes, because the Results window keeps only the last 10 rounds (3 minutes each).
+`bash run.sh results` (= `bash start-results.sh`) does one run and ends. Start the next within about 30 minutes: the Results window
+keeps only the last 10 rounds (3 minutes each). No browser window opens (like the odds collector); `bash start-results.sh show` shows it.
 
-**A run:** asks the backend for the tallies and the percentiles (while the browser opens BetKing) -> reads the Results window of
-Premier League, La Liga, Serie A and Kings Champions -> adds the new rounds to each league's tally -> prints any SIGNAL -> sends the
-new rounds and the tallies to the backend -> ends.
+**A run saves only on this computer** (`automation/artifacts/observer/`) and does not touch the backend:
+- `tally-<league>.json`    the small running tally (missed seasons per team and option, and the options still open this season)
+- `results-<league>.ndjson` every round read, one line each: league, season marker, week, every match's HT and FT
+- `percentiles.json`       the odds percentiles downloaded earlier (see below)
+- `last-run.json`          the last run's summary
 
-**The tally** (`automation/observer/tally.js`) is small on purpose. Per team it keeps only how many completed seasons in a row each of
-the 22 stake options has missed, and the options that have NOT shown up yet in the season being played. An option that shows up
-is dropped for the rest of that season. A season counts only if it was seen from week 1 with no missing week.
+**Sending to the backend is yours to decide.** At the end of a run, press **U** within 10 seconds to send. Or any time:
+`bash run.sh upload`. It sends only the rounds the backend does not have yet, then the tally. If the backend holds a different
+version (another laptop saved, or it was wiped) nothing is overwritten and it tells you: `bash run.sh upload --force` replaces the
+backend's copy with this computer's; `bash run.sh pull` takes the backend's instead.
 
-**A signal** = missed enough seasons for its percentile band (`rules-of-engagement/rules.json`) AND not yet shown up this season.
-The percentile comes from the odds collector (Catalogueb) through the backend. Without it you only get a count of options that
-have missed 2+ seasons.
+**Changing laptop:** on the old one press U / `upload`. On the new one `bash run.sh pull`, then carry on.
 
-**Every morning:** `bash start-results.sh wipe` (type YES) empties the backend and the copies kept here. A new day starts from zero:
-the first season is partial and does not count, so signals need at least two complete seasons (about 4 hours of running).
+**Odds / percentiles:** the odds collector (Catalogueb) uploads a season of odds per league to the backend. To use them here,
+`bash run.sh pull-odds` once when you start your day (or whenever the odds collector has finished a new season). It saves the
+percentiles in `percentiles.json`. Without it a run still records but cannot judge signals.
 
-**If the backend is down** the run still works from the copy kept here (`automation/artifacts/observer/tally-<league>.json`) and
-sends the next time. **Set `LALIGA_SYNC_KEY` on the backend** (and `npm run laliga:sync-setup` here): without it the routes are open.
+**A signal** = missed enough seasons for its percentile band (0-16 = 2 seasons, 17-24 = 3, 25-32 = 4 ...; `rules-of-engagement/rules.json`)
+AND not yet shown up this season. The big teams' 6-0 is capped at 10 seasons. Every signal prints its percentile range.
+
+**Every morning:** `bash run.sh wipe` (type YES) empties the backend and this computer's results.
+**For analysis:** `bash run.sh export` packs the saved results into `~/results-export-<date>.tar.gz`: send it, plus the odds from Catalogueb
+(`automation/artifacts/observer/<league>/odds.ndjson`).
 
 Tests: `node --test automation/observer/*.test.js`
-NOT tested: the real BetKing page for Kings Champions (18 matches a round, how many rounds its Results window keeps) and the real backend.
+NOT tested: the real BetKing Champions page (18 matches a round, rounds kept in its Results window) and the real backend.
