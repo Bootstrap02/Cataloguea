@@ -83,7 +83,7 @@ async function main() {
         return (await reader.readCards(league)).cards;
       }
     };
-    log(`Results run (${headless ? 'no window' : 'window shown'}): ${leagues.map((league) => league.key).join(', ')}.`);
+    log(`Results run, build 2026-12-01-c (${headless ? 'no window' : 'window shown'}): ${leagues.map((league) => league.key).join(', ')}.`);
     const report = await runCycle({ leagues, readLeague, dir, rules, log });
     if (report.failed.length) log(`Pictures and page text of what went wrong: ${evidenceDir}   (run  bash run.sh show  to watch it work, and send me those files)`);
   } finally { await context.close().catch(() => {}); }

@@ -119,6 +119,19 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   const readRoot = () => page.locator(`[${ROOT}=\"1\"]`).first().innerText({ timeout: 4000 });
   const readPage = () => page.evaluate(() => (document.body ? document.body.innerText : ''));
   const HAS_CARD = /League:\s*\d+\s+Week\s+\d{1,2}/i;
+  const LOAD_ERROR = /issue\s+loading\s+data|try\s+refreshing\s+the\s+page/i;
+  // what BetKing's own requests answered while the window was opening: a 4xx/5xx here is the real reason for "issue loading data"
+  const failures = [];
+  const remember = (line) => { failures.push(line); if (failures.length > 25) failures.shift(); };
+  page.on('response', (response) => { try { const status = response.status(); const type = response.request().resourceType(); if (status >= 400 && (type === 'xhr' || type === 'fetch')) remember(`${status} ${response.request().method()} ${response.url().slice(0, 150)}`); } catch (error) { /* diagnostics only */ } });
+  page.on('requestfailed', (request) => { try { const type = request.resourceType(); if (type === 'xhr' || type === 'fetch') remember(`failed ${request.method()} ${request.url().slice(0, 150)} (${request.failure()?.errorText || 'no reason'})`); } catch (error) { /* diagnostics only */ } });
+  async function clickRefresh() {
+    return page.evaluate(() => {
+      const leaf = [...document.querySelectorAll('button, a, div, span')].find((element) => element.childElementCount === 0 && /^\s*REFRESH\s+PAGE\s*$/i.test(element.textContent || ''));
+      if (leaf) { leaf.click(); return true; }
+      return false;
+    });
+  }
   const flat = (text) => String(text ?? '').replace(/\s+/g, ' ');
   // The text that holds the round cards: the window's, or (if the window was mis-marked) the whole page's
   async function readText() {
@@ -131,7 +144,9 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   async function waitForCards(timeoutMs = 25000) {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
-      if (HAS_CARD.test(flat(await readText()))) return true;
+      const now = flat(await readText());
+      if (HAS_CARD.test(now)) return true;
+      if (LOAD_ERROR.test(now)) return false;
       await wait(500);
     }
     return false;
@@ -218,11 +233,23 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   // Only cards whose teams belong to THIS league are kept: right after switching league the window can still show the
   // previous league's rounds for a moment, and those must never reach the record book.
   async function readCards(league) {
+    let lastProblem = 'wrong-window';
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const tab = await clickLeagueTab(league);
       if (!tab.clicked) { await snap(`${league.key}-no-tab`); throw new Error(`could not select ${league.name}: ${tab.how}`); }
       await wait(settleMs + 900);
       const firstText = await openResults();
+      if (LOAD_ERROR.test(flat(firstText)) && !HAS_CARD.test(flat(firstText))) {
+        lastProblem = 'load-error';
+        await snap(`${league.key}-load-error-${attempt}`);
+        await evidence(`${league.key}-load-error-${attempt}`, `WINDOW TEXT: ${flat(firstText).slice(0, 600)}\nFAILED REQUESTS: ${failures.join(' | ') || 'none seen'}`);
+        log(`  [${league.key}] BetKing's window says it had "an issue loading data" (${attempt}/3). Failed requests: ${failures.slice(-3).join(' | ') || 'none seen'}. Pressing REFRESH PAGE.`);
+        await clickRefresh().catch(() => false);
+        await wait(3500);
+        await closeWindow().catch(() => {});
+        if (attempt === 2) await reloadList();
+        continue;
+      }
       const head = String(firstText).replace(/\s+/g, ' ').slice(0, 160);
       const otherTitle = /Kings\s+(League|Liga|Champions|Italiano|Bund)/i.exec(head);
       const looksLikePage = /More\s+Markets|All\s+Fixtures|\bPOPULAR\b/i.test(head);
@@ -251,16 +278,20 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
         text = await readText();
       }
       await evidence(`${league.key}-results`, firstText);
-      await closeWindow();
       if (found.size === 0) {
-        await snap(`${league.key}-no-cards-${attempt}`);
-        await evidence(`${league.key}-no-cards-${attempt}`, flat(await readPage().catch(() => '')).slice(0, 3000));
+        lastProblem = 'no-cards';
+        await snap(`${league.key}-no-cards-${attempt}`);   // taken while the window is still open
+        await evidence(`${league.key}-no-cards-${attempt}`, `WINDOW TEXT: ${flat(text).slice(0, 1500)}\nFAILED REQUESTS: ${failures.join(' | ') || 'none seen'}`);
+        await closeWindow();
         log(`  [${league.key}] the window showed ${foreign ? 'another league\'s rounds' : 'no round cards'}; opening it again (${attempt}/3).`);
         await wait(1500);
         continue;
       }
+      await closeWindow();
       return { cards: [...found.values()], head };
     }
+    if (lastProblem === 'load-error') throw new Error(`BetKing's Results window could not load its data in this browser ("issue loading data"). Failed requests: ${failures.slice(-3).join(' | ') || 'none seen'}. Try a visible window:  bash start-results.sh show`);
+    if (lastProblem === 'no-cards') throw new Error(`the Results window opened for ${league.name} but showed no rounds`);
     throw new Error(`the Results window kept showing the wrong league instead of ${league.name}`);
   }
 
