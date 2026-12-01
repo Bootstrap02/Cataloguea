@@ -10,7 +10,7 @@ function loadPlaywright() {
   try { return require(process.env.PLAYWRIGHT_DRIVER || 'playwright'); } catch (error) { return null; }
 }
 
-const layouts = { 'the window alone': {}, 'a Standings/Results menu also on the page': { inlineNav: true }, 'the window header outside its tabs': { headerOutside: true } };
+const layouts = { 'the window alone': {}, 'a Standings/Results menu also on the page': { inlineNav: true }, 'the window header outside its tabs': { headerOutside: true }, 'cards that appear 4 seconds after the window opens': { delayMs: 4000 } };
 
 for (const [name, options] of Object.entries(layouts)) {
   test(`all four leagues read from a page with ${name}`, async (t) => {
