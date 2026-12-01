@@ -9,12 +9,23 @@ const ROOT = 'data-observer-root';
 const TAB = 'data-observer-tab';
 const SCROLLER = 'data-observer-scroll';
 
-function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, evidence = async () => {} }) {
+function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, evidence = async () => {}, screenshot = async () => {} }) {
   const wait = (ms) => page.waitForTimeout(ms);
+  const snap = async (name) => { try { await screenshot(name); } catch (error) { /* evidence only */ } };
 
   // Click a league tab. The tab of the league that is open shows its countdown instead of its name, so when the wanted
   // tab has no readable name, it is the tab at the wanted position in the row of five.
   async function clickLeagueTab(league) {
+    const byId = await page.evaluate((index) => {
+      const tabs = [...document.querySelectorAll('[data-testid^="league-switcher-tab-"]')];
+      if (tabs.length > index) { tabs[index].click(); return true; }
+      return false;
+    }, league.tabIndex);
+    if (byId) return { clicked: true, how: 'by test id' };
+    return clickLeagueTabByText(league);
+  }
+
+  async function clickLeagueTabByText(league) {
     return page.evaluate(({ wantedSource, wantedFlags, anySource, index }) => {
       // the text as it is DISPLAYED ("KINGS" on one line and "LEAGUE" on the next reads as "KINGS LEAGUE")
       const shown = (element) => (element.innerText || '').replace(/\s+/g, ' ').trim();
@@ -42,31 +53,52 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
     }, { wantedSource: league.tabLabel.source, wantedFlags: league.tabLabel.flags, anySource: ANY_LEAGUE_TAB, index: league.tabIndex });
   }
 
-  // Marks the Results window (found by its two tabs, Standings | Results) and the Results tab.
+  // Marks the Results window and its Results tab. A page can hold several "Standings"/"Results" pairs (a menu, a widget), and the
+  // window's own header may sit outside the container of its tabs, so every pair is scored and the best one wins:
+  //   + the league title is in it, + it is an overlay (fixed/absolute), + it holds the window's content (Team P W D L / League: n)
+  //   - it contains the betting page ("More Markets", "All Fixtures", "POPULAR")  - it is tiny (just a link row)
+  // The root never climbs into a container that holds the betting page.
   async function markWindow() {
     return page.evaluate(({ rootAttribute, tabAttribute }) => {
       const text = (element) => (element.textContent || '').replace(/\s+/g, ' ').trim();
+      const shown = (element) => (element.innerText || '').replace(/\s+/g, ' ').trim();
       const visible = (element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+      const PAGE = /More\s+Markets|All\s+Fixtures|\bPOPULAR\b|Double\s+Chance/i;
+      const TITLE = /Kings\s+(League|Liga|Champions|Italiano|Bund)/i;
       const leaves = [...document.querySelectorAll('body *')].filter((element) => element.childElementCount === 0 && visible(element));
-      const standings = leaves.find((element) => /^Standings$/i.test(text(element)));
-      const results = leaves.filter((element) => /^Results$/i.test(text(element)));
-      if (!standings || results.length === 0) return { found: false };
-      let node = standings;
-      let tab = null;
-      for (let depth = 0; depth < 6 && node && !tab; depth += 1) {
-        node = node.parentElement;
-        tab = node ? results.find((candidate) => node.contains(candidate)) : null;
+      const standingsLeaves = leaves.filter((element) => /^Standings$/i.test(text(element)));
+      const resultsLeaves = leaves.filter((element) => /^Results$/i.test(text(element)));
+      let best = null;
+      for (const standings of standingsLeaves) {
+        let node = standings;
+        let tab = null;
+        for (let depth = 0; depth < 6 && node && !tab; depth += 1) {
+          node = node.parentElement;
+          tab = node ? resultsLeaves.find((candidate) => node.contains(candidate)) : null;
+        }
+        if (!tab) continue;
+        let root = node;
+        let good = node;
+        for (let depth = 0; depth < 8; depth += 1) {
+          const t = shown(root);
+          if (PAGE.test(t)) { root = good; break; }
+          good = root;
+          if (TITLE.test(t) && t.length > 150) break;
+          const parent = root.parentElement;
+          if (!parent || parent === document.body) break;
+          root = parent;
+        }
+        const t = shown(root);
+        let overlay = false;
+        for (let up = root, hops = 0; up && up !== document.body && hops < 4; up = up.parentElement, hops += 1) { if (/(fixed|absolute|sticky)/.test(getComputedStyle(up).position)) overlay = true; }
+        const score = (TITLE.test(t) ? 2 : 0) + (overlay ? 2 : 0) + (/Team\s+P\s+W|League:\s*\d+/i.test(t) ? 1 : 0) - (PAGE.test(t) ? 5 : 0) - (t.length < 40 ? 2 : 0);
+        if (!best || score > best.score) best = { score, tab, root };
       }
-      if (!tab) return { found: false };
-      let root = node;
-      for (let depth = 0; depth < 8 && root.parentElement && root.parentElement !== document.body; depth += 1) {
-        if (/Kings\s+(League|Liga|Champions|Italiano|Bund)/i.test(root.innerText || '') && (root.innerText || '').length > 150) break;
-        root = root.parentElement;
-      }
+      if (!best || best.score < 2) return { found: false };
       document.querySelectorAll(`[${rootAttribute}],[${tabAttribute}]`).forEach((element) => { element.removeAttribute(rootAttribute); element.removeAttribute(tabAttribute); });
-      tab.setAttribute(tabAttribute, '1');
-      root.setAttribute(rootAttribute, '1');
-      return { found: true };
+      best.tab.setAttribute(tabAttribute, '1');
+      best.root.setAttribute(rootAttribute, '1');
+      return { found: true, score: best.score };
     }, { rootAttribute: ROOT, tabAttribute: TAB });
   }
 
@@ -93,7 +125,7 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
       await clickWithFallback('[data-testid="standings-button"]');
       await wait(settleMs + 500);
       marked = await markWindow();
-      if (!marked.found) throw new Error('The league window did not open (no Standings and Results tabs found).');
+      if (!marked.found) { await snap('window-not-opened'); throw new Error('The league window did not open (no Standings and Results tabs found).'); }
     }
     let text = await readRoot();
     if (!hasColumns(text)) {
@@ -168,11 +200,14 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   async function readCards(league) {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const tab = await clickLeagueTab(league);
-      if (!tab.clicked) throw new Error(`could not select ${league.name}: ${tab.how}`);
+      if (!tab.clicked) { await snap(`${league.key}-no-tab`); throw new Error(`could not select ${league.name}: ${tab.how}`); }
       await wait(settleMs + 900);
       const firstText = await openResults();
       const head = String(firstText).replace(/\s+/g, ' ').slice(0, 160);
-      if (!league.titleRegex.test(head)) {
+      const otherTitle = /Kings\s+(League|Liga|Champions|Italiano|Bund)/i.exec(head);
+      const looksLikePage = /More\s+Markets|All\s+Fixtures|\bPOPULAR\b/i.test(head);
+      if (looksLikePage || (otherTitle && !league.titleRegex.test(head))) {
+        await snap(`${league.key}-wrong-window-${attempt}`);
         log(`  [${league.key}] the window shows another league ("${head.slice(0, 40)}"); selecting ${league.name} again (${attempt}/3).`);
         await closeWindow();
         continue;

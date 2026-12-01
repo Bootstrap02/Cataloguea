@@ -75,7 +75,7 @@ async function main() {
     const listUrl = listUrlFor(config);
     await page.goto(listUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch((error) => log(`  page load problem: ${error.message}`));
     await page.waitForTimeout(2500);
-    const reader = createResultsWindow({ page, log, listUrl, evidence: saveEvidence });
+    const reader = createResultsWindow({ page, log, listUrl, evidence: saveEvidence, screenshot: async (name) => { await page.screenshot({ path: path.join(evidenceDir, `${name}.png`) }); } });
     const readLeague = async (league) => {
       try { return (await reader.readCards(league)).cards; } catch (first) {
         log(`  [${league.key}] ${String(first.message).split('\n')[0]}; reloading the page and trying once more.`);
@@ -84,7 +84,8 @@ async function main() {
       }
     };
     log(`Results run (${headless ? 'no window' : 'window shown'}): ${leagues.map((league) => league.key).join(', ')}.`);
-    await runCycle({ leagues, readLeague, dir, rules, log });
+    const report = await runCycle({ leagues, readLeague, dir, rules, log });
+    if (report.failed.length) log(`Pictures and page text of what went wrong: ${evidenceDir}   (run  bash run.sh show  to watch it work, and send me those files)`);
   } finally { await context.close().catch(() => {}); }
 
   if (request && process.stdin.isTTY) {
