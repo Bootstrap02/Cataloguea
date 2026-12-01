@@ -16,7 +16,7 @@ function resultsHtml(league, idBase) {
   return out;
 }
 
-function build({ inlineNav = false, headerOutside = false } = {}) {
+function build({ inlineNav = false, headerOutside = false, delayMs = 0 } = {}) {
   const data = {};
   for (const league of LEAGUES) data[league.key] = { title: TITLES[league.key], results: resultsHtml(league, 5500 + league.key.length) };
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>
@@ -36,7 +36,7 @@ function build({ inlineNav = false, headerOutside = false } = {}) {
   const DATA=${JSON.stringify(data)}, NAMES=${JSON.stringify(TAB_NAMES)}, ORDER=${JSON.stringify(ORDER)};
   let cur=0, pane='S';
   function draw(){ const t=document.getElementById('tabs'); t.innerHTML=''; NAMES.forEach((n,i)=>{const d=document.createElement('div'); d.setAttribute('data-testid','league-switcher-tab-'+i); d.textContent = i===cur ? '02:15' : n; d.onclick=()=>{cur=i; closeWin(); draw();}; t.appendChild(d);}); }
-  function show(p){ pane=p; const L=document.getElementById('lst'); const key=ORDER[cur]; const t=document.getElementById('title'); if(t) t.textContent=(DATA[key]||{title:'Kings Bundliga'}).title; L.innerHTML = p==='S' ? '<div>Team P W D L GF GA GD PTS</div>' : ((DATA[key]||{results:''}).results); }
+  function show(p){ pane=p; const L=document.getElementById('lst'); const key=ORDER[cur]; const t=document.getElementById('title'); if(t) t.textContent=(DATA[key]||{title:'Kings Bundliga'}).title; if(p==='S'){ L.innerHTML='<div>Team P W D L GF GA GD PTS</div>'; return; } L.innerHTML='<div class="sk">&nbsp;</div>'; const fill=()=>{ if(pane==='R') L.innerHTML=((DATA[key]||{results:''}).results); }; ${delayMs} ? setTimeout(fill, ${delayMs}) : fill(); }
   function openWin(){ document.getElementById('win').classList.add('open'); show('S'); }
   function closeWin(){ document.getElementById('win').classList.remove('open'); }
   document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeWin(); });

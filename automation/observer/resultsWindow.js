@@ -116,7 +116,26 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
     try { await page.locator(selector).first().click({ timeout: 1200 }); } catch (error) { if (!(await domClick(selector))) throw error; }
   }
 
-  const readRoot = () => page.locator(`[${ROOT}="1"]`).first().innerText({ timeout: 4000 });
+  const readRoot = () => page.locator(`[${ROOT}=\"1\"]`).first().innerText({ timeout: 4000 });
+  const readPage = () => page.evaluate(() => (document.body ? document.body.innerText : ''));
+  const HAS_CARD = /League:\s*\d+\s+Week\s+\d{1,2}/i;
+  const flat = (text) => String(text ?? '').replace(/\s+/g, ' ');
+  // The text that holds the round cards: the window's, or (if the window was mis-marked) the whole page's
+  async function readText() {
+    const fromWindow = await readRoot().catch(() => '');
+    if (HAS_CARD.test(flat(fromWindow))) return fromWindow;
+    const fromPage = await readPage().catch(() => '');
+    return HAS_CARD.test(flat(fromPage)) ? fromPage : fromWindow;
+  }
+  // The window opens with grey placeholders and fills a moment later (longer on a slow connection): wait for the first card header.
+  async function waitForCards(timeoutMs = 25000) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      if (HAS_CARD.test(flat(await readText()))) return true;
+      await wait(500);
+    }
+    return false;
+  }
   const hasColumns = (text) => /\bHT\b/.test(text) && /\bFT\b/.test(text);
 
   async function openResults() {
@@ -135,7 +154,8 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
       if (!marked.found) throw new Error('The Results tab did not stay open.');
       text = await readRoot();
     }
-    return text;
+    await waitForCards();
+    return readText();
   }
 
   async function closeWindow() {
@@ -206,7 +226,7 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
       const head = String(firstText).replace(/\s+/g, ' ').slice(0, 160);
       const otherTitle = /Kings\s+(League|Liga|Champions|Italiano|Bund)/i.exec(head);
       const looksLikePage = /More\s+Markets|All\s+Fixtures|\bPOPULAR\b/i.test(head);
-      if (looksLikePage || (otherTitle && !league.titleRegex.test(head))) {
+      if (!HAS_CARD.test(flat(firstText)) && (looksLikePage || (otherTitle && !league.titleRegex.test(head)))) {
         await snap(`${league.key}-wrong-window-${attempt}`);
         log(`  [${league.key}] the window shows another league ("${head.slice(0, 40)}"); selecting ${league.name} again (${attempt}/3).`);
         await closeWindow();
@@ -215,7 +235,7 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
       const found = new Map();   // one entry per league id + week; a complete card replaces a half-drawn one
       await scrollToTop();
       await wait(300);
-      let text = await readRoot();
+      let text = await readText();
       let foreign = 0;
       for (let step = 0; step < 16; step += 1) {
         for (const card of parseResultsCards(text, { rowsPerRound: league.perRound })) {
@@ -228,11 +248,13 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
         const moved = await scrollStep();
         if (!moved.moved) break;
         await wait(350);
-        text = await readRoot();
+        text = await readText();
       }
       await evidence(`${league.key}-results`, firstText);
       await closeWindow();
       if (found.size === 0) {
+        await snap(`${league.key}-no-cards-${attempt}`);
+        await evidence(`${league.key}-no-cards-${attempt}`, flat(await readPage().catch(() => '')).slice(0, 3000));
         log(`  [${league.key}] the window showed ${foreign ? 'another league\'s rounds' : 'no round cards'}; opening it again (${attempt}/3).`);
         await wait(1500);
         continue;
