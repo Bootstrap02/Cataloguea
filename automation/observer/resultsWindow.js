@@ -16,12 +16,11 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   // Click a league tab. The tab of the league that is open shows its countdown instead of its name, so when the wanted
   // tab has no readable name, it is the tab at the wanted position in the row of five.
   async function clickLeagueTab(league) {
-    const byId = await page.evaluate((index) => {
-      const tabs = [...document.querySelectorAll('[data-testid^="league-switcher-tab-"]')];
-      if (tabs.length > index) { tabs[index].click(); return true; }
-      return false;
-    }, league.tabIndex);
-    if (byId) return { clicked: true, how: 'by test id' };
+    const tabs = page.locator('[data-testid^="league-switcher-tab-"]');
+    if ((await tabs.count().catch(() => 0)) > league.tabIndex) {
+      const how = await realClickLocator(tabs.nth(league.tabIndex));
+      if (how) return { clicked: true, how: `${how}, by test id` };
+    }
     return clickLeagueTabByText(league);
   }
 
@@ -112,8 +111,23 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
       return true;
     }, selector);
   }
+  // A REAL mouse click (what you do with your finger on the icon): wait up to 8 s for the element to be clickable, scroll it into
+  // view, and if something still gets in the way click at the spot where it is. A script click ("element.click()" run inside the page)
+  // is NOT the same thing: BetKing opens the window that way but then fails to load its data ("issue loading data").
+  async function realClickLocator(locator) {
+    try { await locator.scrollIntoViewIfNeeded({ timeout: 3000 }); } catch (error) { /* it may already be in view */ }
+    try { await locator.click({ timeout: 8000 }); return 'real mouse click'; } catch (error) { /* covered or moving: click where it is */ }
+    try {
+      const box = await locator.boundingBox();
+      if (box && box.width > 0 && box.height > 0) { await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); return 'real mouse click at its position'; }
+    } catch (error) { /* last resort below */ }
+    return null;
+  }
   async function clickWithFallback(selector) {
-    try { await page.locator(selector).first().click({ timeout: 1200 }); } catch (error) { if (!(await domClick(selector))) throw error; }
+    const how = await realClickLocator(page.locator(selector).first());
+    if (how) return how;
+    if (await domClick(selector)) { log(`  WARNING: ${selector} could not be clicked with the mouse; a script click was used instead, and BetKing may then fail to load its data.`); return 'script click'; }
+    throw new Error(`could not click ${selector}`);
   }
 
   const readRoot = () => page.locator(`[${ROOT}=\"1\"]`).first().innerText({ timeout: 4000 });
@@ -156,7 +170,8 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   async function openResults() {
     let marked = await markWindow();
     if (!marked.found) {
-      await clickWithFallback('[data-testid="standings-button"]');
+      const how = await clickWithFallback('[data-testid="standings-button"]');
+      log(`  clicked the list icon: ${how}.`);
       await wait(settleMs + 500);
       marked = await markWindow();
       if (!marked.found) { await snap('window-not-opened'); throw new Error('The league window did not open (no Standings and Results tabs found).'); }
@@ -186,13 +201,14 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
             .filter((element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.top < top + 70; })
             .sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
           const target = candidates[0];
-          if (target) (target.closest('button,[role="button"]') || target).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          if (target) (target.closest('button,[role="button"]') || target).setAttribute('data-observer-close', '1');
         }, ROOT);
+        await realClickLocator(page.locator('[data-observer-close="1"]').first());
         await wait(300);
       }
     } catch (error) { /* the next visit reopens it if needed */ } finally {
       try {
-        await page.evaluate(({ r, t, s }) => document.querySelectorAll(`[${r}],[${t}],[${s}]`).forEach((element) => { element.removeAttribute(r); element.removeAttribute(t); element.removeAttribute(s); }), { r: ROOT, t: TAB, s: SCROLLER });
+        await page.evaluate(({ r, t, s }) => document.querySelectorAll(`[${r}],[${t}],[${s}],[data-observer-close]`).forEach((element) => { element.removeAttribute(r); element.removeAttribute(t); element.removeAttribute(s); element.removeAttribute('data-observer-close'); }), { r: ROOT, t: TAB, s: SCROLLER });
       } catch (ignored) { /* page may be navigating */ }
     }
   }
