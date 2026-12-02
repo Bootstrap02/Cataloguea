@@ -16,12 +16,11 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   // Click a league tab. The tab of the league that is open shows its countdown instead of its name, so when the wanted
   // tab has no readable name, it is the tab at the wanted position in the row of five.
   async function clickLeagueTab(league) {
-    const byId = await page.evaluate((index) => {
-      const tabs = [...document.querySelectorAll('[data-testid^="league-switcher-tab-"]')];
-      if (tabs.length > index) { tabs[index].click(); return true; }
-      return false;
-    }, league.tabIndex);
-    if (byId) return { clicked: true, how: 'by test id' };
+    const tabs = page.locator('[data-testid^="league-switcher-tab-"]');
+    if ((await tabs.count().catch(() => 0)) > league.tabIndex) {
+      const how = await realClickLocator(tabs.nth(league.tabIndex));
+      if (how) return { clicked: true, how: `${how}, by test id` };
+    }
     return clickLeagueTabByText(league);
   }
 
@@ -62,7 +61,17 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
     return page.evaluate(({ rootAttribute, tabAttribute }) => {
       const text = (element) => (element.textContent || '').replace(/\s+/g, ' ').trim();
       const shown = (element) => (element.innerText || '').replace(/\s+/g, ' ').trim();
-      const visible = (element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+      // "visible" = really on screen: inside the viewport AND the topmost thing at its centre. A copy of the window kept off-screen or
+      // under another layer (a closed drawer) has size and text but is not shown, and must not be mistaken for the open window.
+      const visible = (element) => {
+        const box = element.getBoundingClientRect();
+        if (!(box.width > 0 && box.height > 0)) return false;
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+        const top = document.elementFromPoint(x, y);
+        return Boolean(top) && (top === element || element.contains(top) || top.contains(element));
+      };
       const PAGE = /More\s+Markets|All\s+Fixtures|\bPOPULAR\b|Double\s+Chance/i;
       const TITLE = /Kings\s+(League|Liga|Champions|Italiano|Bund)/i;
       const leaves = [...document.querySelectorAll('body *')].filter((element) => element.childElementCount === 0 && visible(element));
@@ -112,13 +121,41 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
       return true;
     }, selector);
   }
+  // A REAL mouse click (what you do with your finger on the icon): wait up to 8 s for the element to be clickable, scroll it into
+  // view, and if something still gets in the way click at the spot where it is. A script click ("element.click()" run inside the page)
+  // is NOT the same thing: BetKing opens the window that way but then fails to load its data ("issue loading data").
+  async function realClickLocator(locator) {
+    try { await locator.scrollIntoViewIfNeeded({ timeout: 3000 }); } catch (error) { /* it may already be in view */ }
+    try { await locator.click({ timeout: 8000 }); return 'real mouse click'; } catch (error) { /* covered or moving: click where it is */ }
+    try {
+      const box = await locator.boundingBox();
+      if (box && box.width > 0 && box.height > 0) { await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); return 'real mouse click at its position'; }
+    } catch (error) { /* last resort below */ }
+    return null;
+  }
   async function clickWithFallback(selector) {
-    try { await page.locator(selector).first().click({ timeout: 1200 }); } catch (error) { if (!(await domClick(selector))) throw error; }
+    const how = await realClickLocator(page.locator(selector).first());
+    if (how) return how;
+    if (await domClick(selector)) { log(`  WARNING: ${selector} could not be clicked with the mouse; a script click was used instead, and BetKing may then fail to load its data.`); return 'script click'; }
+    throw new Error(`could not click ${selector}`);
   }
 
   const readRoot = () => page.locator(`[${ROOT}=\"1\"]`).first().innerText({ timeout: 4000 });
   const readPage = () => page.evaluate(() => (document.body ? document.body.innerText : ''));
   const HAS_CARD = /League:\s*\d+\s+Week\s+\d{1,2}/i;
+  const LOAD_ERROR = /issue\s+loading\s+data|try\s+refreshing\s+the\s+page/i;
+  // what BetKing's own requests answered while the window was opening: a 4xx/5xx here is the real reason for "issue loading data"
+  const failures = [];
+  const remember = (line) => { failures.push(line); if (failures.length > 25) failures.shift(); };
+  page.on('response', (response) => { try { const status = response.status(); const type = response.request().resourceType(); if (status >= 400 && (type === 'xhr' || type === 'fetch')) remember(`${status} ${response.request().method()} ${response.url().slice(0, 150)}`); } catch (error) { /* diagnostics only */ } });
+  page.on('requestfailed', (request) => { try { const type = request.resourceType(); if (type === 'xhr' || type === 'fetch') remember(`failed ${request.method()} ${request.url().slice(0, 150)} (${request.failure()?.errorText || 'no reason'})`); } catch (error) { /* diagnostics only */ } });
+  async function clickRefresh() {
+    return page.evaluate(() => {
+      const leaf = [...document.querySelectorAll('button, a, div, span')].find((element) => element.childElementCount === 0 && /^\s*REFRESH\s+PAGE\s*$/i.test(element.textContent || ''));
+      if (leaf) { leaf.click(); return true; }
+      return false;
+    });
+  }
   const flat = (text) => String(text ?? '').replace(/\s+/g, ' ');
   // The text that holds the round cards: the window's, or (if the window was mis-marked) the whole page's
   async function readText() {
@@ -131,7 +168,9 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   async function waitForCards(timeoutMs = 25000) {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
-      if (HAS_CARD.test(flat(await readText()))) return true;
+      const now = flat(await readText());
+      if (HAS_CARD.test(now)) return true;
+      if (LOAD_ERROR.test(now)) return false;
       await wait(500);
     }
     return false;
@@ -141,7 +180,8 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   async function openResults() {
     let marked = await markWindow();
     if (!marked.found) {
-      await clickWithFallback('[data-testid="standings-button"]');
+      const how = await clickWithFallback('[data-testid="standings-button"]');
+      log(`  clicked the list icon: ${how}.`);
       await wait(settleMs + 500);
       marked = await markWindow();
       if (!marked.found) { await snap('window-not-opened'); throw new Error('The league window did not open (no Standings and Results tabs found).'); }
@@ -171,13 +211,14 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
             .filter((element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.top < top + 70; })
             .sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
           const target = candidates[0];
-          if (target) (target.closest('button,[role="button"]') || target).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          if (target) (target.closest('button,[role="button"]') || target).setAttribute('data-observer-close', '1');
         }, ROOT);
+        await realClickLocator(page.locator('[data-observer-close="1"]').first());
         await wait(300);
       }
     } catch (error) { /* the next visit reopens it if needed */ } finally {
       try {
-        await page.evaluate(({ r, t, s }) => document.querySelectorAll(`[${r}],[${t}],[${s}]`).forEach((element) => { element.removeAttribute(r); element.removeAttribute(t); element.removeAttribute(s); }), { r: ROOT, t: TAB, s: SCROLLER });
+        await page.evaluate(({ r, t, s }) => document.querySelectorAll(`[${r}],[${t}],[${s}],[data-observer-close]`).forEach((element) => { element.removeAttribute(r); element.removeAttribute(t); element.removeAttribute(s); element.removeAttribute('data-observer-close'); }), { r: ROOT, t: TAB, s: SCROLLER });
       } catch (ignored) { /* page may be navigating */ }
     }
   }
@@ -218,11 +259,23 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
   // Only cards whose teams belong to THIS league are kept: right after switching league the window can still show the
   // previous league's rounds for a moment, and those must never reach the record book.
   async function readCards(league) {
+    let lastProblem = 'wrong-window';
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const tab = await clickLeagueTab(league);
       if (!tab.clicked) { await snap(`${league.key}-no-tab`); throw new Error(`could not select ${league.name}: ${tab.how}`); }
       await wait(settleMs + 900);
       const firstText = await openResults();
+      if (LOAD_ERROR.test(flat(firstText)) && !HAS_CARD.test(flat(firstText))) {
+        lastProblem = 'load-error';
+        await snap(`${league.key}-load-error-${attempt}`);
+        await evidence(`${league.key}-load-error-${attempt}`, `WINDOW TEXT: ${flat(firstText).slice(0, 600)}\nFAILED REQUESTS: ${failures.join(' | ') || 'none seen'}`);
+        log(`  [${league.key}] BetKing's window says it had "an issue loading data" (${attempt}/3). Failed requests: ${failures.slice(-3).join(' | ') || 'none seen'}. Pressing REFRESH PAGE.`);
+        await clickRefresh().catch(() => false);
+        await wait(3500);
+        await closeWindow().catch(() => {});
+        if (attempt === 2) await reloadList();
+        continue;
+      }
       const head = String(firstText).replace(/\s+/g, ' ').slice(0, 160);
       const otherTitle = /Kings\s+(League|Liga|Champions|Italiano|Bund)/i.exec(head);
       const looksLikePage = /More\s+Markets|All\s+Fixtures|\bPOPULAR\b/i.test(head);
@@ -251,16 +304,20 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
         text = await readText();
       }
       await evidence(`${league.key}-results`, firstText);
-      await closeWindow();
       if (found.size === 0) {
-        await snap(`${league.key}-no-cards-${attempt}`);
-        await evidence(`${league.key}-no-cards-${attempt}`, flat(await readPage().catch(() => '')).slice(0, 3000));
+        lastProblem = 'no-cards';
+        await snap(`${league.key}-no-cards-${attempt}`);   // taken while the window is still open
+        await evidence(`${league.key}-no-cards-${attempt}`, `WINDOW TEXT: ${flat(text).slice(0, 1500)}\nFAILED REQUESTS: ${failures.join(' | ') || 'none seen'}`);
+        await closeWindow();
         log(`  [${league.key}] the window showed ${foreign ? 'another league\'s rounds' : 'no round cards'}; opening it again (${attempt}/3).`);
         await wait(1500);
         continue;
       }
+      await closeWindow();
       return { cards: [...found.values()], head };
     }
+    if (lastProblem === 'load-error') throw new Error(`BetKing's Results window could not load its data in this browser ("issue loading data"). Failed requests: ${failures.slice(-3).join(' | ') || 'none seen'}. Try a visible window:  bash start-results.sh show`);
+    if (lastProblem === 'no-cards') throw new Error(`the Results window opened for ${league.name} but showed no rounds`);
     throw new Error(`the Results window kept showing the wrong league instead of ${league.name}`);
   }
 
