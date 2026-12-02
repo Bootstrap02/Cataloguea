@@ -45,13 +45,25 @@ test('missed seasons add up while the chain is clean, and a hit resets only that
   assert.equal(tally.teams[first].missed['CS_6-0'], 3);
 });
 
-test('a season that did not start at week 1 or has a missing week does not count', () => {
-  const partial = newTally(epl);
-  applyCards(partial, epl, season(epl, { from: 5 }));
-  assert.deepEqual(partial.teams[first].missed, {});
+test('nothing is recorded until week 1 of a season is seen; a season with a missing week does not count', () => {
+  const waiting = newTally(epl);
+  const result = applyCards(waiting, epl, season(epl, { from: 5 }));
+  assert.equal(result.added, 0, 'weeks 5-38 are ignored: the season was not seen from week 1');
+  assert.equal(waiting.season, 0);
+  assert.ok(result.events.every((event) => event.type === 'waiting'));
   const gappy = newTally(epl);
   applyCards(gappy, epl, season(epl, { skip: [20] }));
   assert.deepEqual(gappy.teams[first].missed, {});
+});
+
+test('after waiting, the next week 1 starts recording, and only from then on', () => {
+  const tally = newTally(epl);
+  applyCards(tally, epl, season(epl, { from: 30, leagueId: 'OLD' }));
+  assert.equal(tally.season, 0);
+  const result = applyCards(tally, epl, [card(epl, 1, { leagueId: 'NEW' }, 100), card(epl, 2, { leagueId: 'NEW' }, 101)]);
+  assert.equal(result.added, 2);
+  assert.equal(tally.season, 1);
+  assert.equal(tally.current.partial, false);
 });
 
 test('an uncounted season in the middle breaks the chain: the next clean season starts again at 1', () => {
@@ -71,12 +83,38 @@ test('the same card read twice is skipped, and the tally survives a save and rel
   assert.equal(reloaded.lastWeek, 10);
 });
 
-test('a new league id with a higher week still starts a new season', () => {
+test('a new league id with a higher week does NOT start a season: only week 1 does', () => {
   const tally = newTally(epl);
   applyCards(tally, epl, season(epl, { leagueId: '100' }).slice(0, 3));
-  applyCards(tally, epl, [card(epl, 8, { leagueId: '200' }, 50)]);
+  const result = applyCards(tally, epl, [card(epl, 8, { leagueId: '200' }, 50)]);
+  assert.equal(result.added, 0);
+  assert.equal(tally.season, 1);
+  const next = applyCards(tally, epl, [card(epl, 1, { leagueId: '200' }, 60)]);
+  assert.equal(next.added, 1);
   assert.equal(tally.season, 2);
-  assert.equal(tally.current.partial, true);
+});
+
+test('the big teams\' 6-0 is remembered for the day, and the watch lists those who have none', () => {
+  const { sixNilReport } = require('./runCycle');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const rules = JSON.parse(fs.readFileSync(path.join(__dirname, 'rules-of-engagement', 'rules.json'), 'utf8'));
+  const tally = newTally(epl);
+  const ars = epl.teams.indexOf('ARS');
+  applyCards(tally, epl, season(epl, { special: { 12: { [`${epl.teams[ars - (ars % 2)]}-${epl.teams[ars - (ars % 2) + 1]}`]: { ht: [0, 0], ft: ars % 2 === 0 ? [6, 0] : [0, 6] } } } }));
+  assert.equal(tally.teams.ARS.sixNil.count, 1);
+  assert.equal(tally.teams.ARS.sixNil.week, 12);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'six-'));
+  fs.writeFileSync(path.join(dir, 'tally-epl.json'), JSON.stringify({ baseVersion: 0, tally }));
+  const text = sixNilReport({ dir, rules }).join('\n');
+  assert.match(text, /WITHOUT a 6-0 win/);
+  assert.match(text, /HAVE had a 6-0 win[^]*Arsenal/);
+  assert.doesNotMatch(text.split('HAVE had')[0], /Arsenal/, 'Arsenal has one, so it is not in the "without" list');
+  assert.match(text, /Liverpool \(Premier League\): no 6-0 yet, 1 of 10 completed seasons missed/);
+  assert.doesNotMatch(text, /Champions/);
+  assert.match(text, /Real Madrid/);
+  assert.match(text, /Juventus/);
 });
 
 test('actionable = missed enough seasons AND not yet shown up in the season being played', () => {

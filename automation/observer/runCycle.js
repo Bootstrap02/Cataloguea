@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { newTally, applyCard } = require('./tally');
 const { computeSignals, describeSignal } = require('./signals');
+const { resolveLeagues } = require('./leagues');
 
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { return fallback; } };
 const writeJson = (file, value) => { const temporary = `${file}.tmp`; fs.writeFileSync(temporary, `${JSON.stringify(value)}\n`); fs.renameSync(temporary, file); };
@@ -56,6 +57,8 @@ async function runCycle({ leagues, readLeague, dir, rules, log = console.log, no
       events.push(...result.events);
       if (!result.skipped) applied.push(card);
     }
+    const waitingWeeks = events.filter((event) => event.type === 'waiting').map((event) => event.week);
+    if (waitingWeeks.length) log(`  [${league.key}] waiting for week 1 of the next season: the window shows week${waitingWeeks.length > 1 ? 's' : ''} ${Math.min(...waitingWeeks)}${waitingWeeks.length > 1 ? `-${Math.max(...waitingWeeks)}` : ''}, so those were NOT saved.`);
     for (const event of events) {
       if (event.type === 'gap') log(`  [${league.key}] GAP: weeks ${event.from}-${event.to} were missed (the window moved on). This season cannot count as a miss.`);
       if (event.type === 'season-started') log(`  [${league.key}] season ${event.season} begins${event.partial ? ` at week ${event.firstWeek}: seen only from the middle, so it will not count` : ''}.`);
@@ -84,6 +87,10 @@ async function runCycle({ leagues, readLeague, dir, rules, log = console.log, no
   if (report.waiting) log(`${report.waiting} option(s) have missed some seasons but not enough for their percentile yet.`);
   if (report.noOdds) log(`${report.noOdds} option(s) have missed 2+ seasons but have no percentile saved here.`);
   if (report.failed.length) log(`NOT READ this time: ${report.failed.join(', ')}. Run again soon: the window keeps only about 30 minutes.`);
+  if (report.signals.length) {   // a permanent record of every entry point, with its conditions
+    fs.appendFileSync(path.join(dir, 'signals-log.ndjson'), `${report.signals.map((signal) => JSON.stringify({ at: now().toISOString(), league: signal.league, team: signal.team, teamName: signal.teamName, option: signal.option, optionId: signal.optionId, percentile: signal.percentile, percentileRange: signal.bandRange, seasonsNeeded: signal.seasons, seasonsMissed: signal.missed, weeksLeft: signal.weeksLeft, stake: signal.stake, special: signal.special })).join('\n')}\n`);
+    log('(every signal is also saved in signals-log.ndjson)');
+  }
   report.unsent = unsentCounts(dir, leagues);
   const waitingToSend = Object.values(report.unsent).reduce((a, b) => a + b, 0);
   log(`Not yet sent to the backend: ${waitingToSend} round(s). (Press U at the end of a run, or:  bash run.sh upload)`);
@@ -159,4 +166,30 @@ function clearLocal(dir) {
   return removed;
 }
 
-module.exports = { runCycle, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts, loadTally };
+// The big teams' 6-0 watch: which of the listed teams have NOT had a 6-0 win since the last wipe (the day so far). Read from the saved tallies.
+function sixNilReport({ dir, rules }) {
+  const cap = (rules.specialCaps || []).find((item) => item.optionId === 'CS_6-0');
+  const lines = [];
+  if (!cap) return lines;
+  const without = [];
+  const withSix = [];
+  for (const leagueKey of Object.keys(cap.teams)) {
+    const [league] = resolveLeagues(leagueKey);
+    const label = league.name.replace(/\s*\(.*\)/, '');
+    const saved = readJson(files(dir, leagueKey).tally, null);
+    const tally = saved?.tally;
+    for (const team of cap.teams[leagueKey]) {
+      const name = league.names?.[team] || team;
+      const entry = tally?.teams?.[team];
+      if (entry?.sixNil?.count) withSix.push(`  ${name} (${label}): ${entry.sixNil.count} x 6-0 so far, latest in season ${entry.sixNil.season}, week ${entry.sixNil.week}`);
+      else without.push(`  ${name} (${label}): no 6-0 yet, ${entry?.missed?.['CS_6-0'] || 0} of ${cap.maxSeasons} completed seasons missed${tally?.season ? ` (now in season ${tally.season}, week ${tally.lastWeek}/${league.weeks})` : ' (nothing recorded yet)'}`);
+    }
+  }
+  lines.push('6-0 WATCH (since the last wipe, as of now):');
+  lines.push(without.length ? `Big teams WITHOUT a 6-0 win (${without.length}):` : 'Every listed big team has had a 6-0 win.');
+  lines.push(...without);
+  if (withSix.length) { lines.push(`Big teams that HAVE had a 6-0 win (${withSix.length}):`); lines.push(...withSix); }
+  return lines;
+}
+
+module.exports = { sixNilReport, runCycle, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts, loadTally };

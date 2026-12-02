@@ -2,6 +2,7 @@
 //   node results-run.js                 one run: read the four leagues (no window), save here, print any signal.
 //                                       At the end: press U within 10 seconds to send everything to the backend, or ignore it.
 //   node results-run.js --upload        send what is saved here to the backend (no browser).   add --force to overwrite the backend
+//   node results-run.js --sixes        which big teams have NOT had a 6-0 yet today (also printed when you press U / upload)
 //   node results-run.js --pull          make this computer the backend's copy (a new laptop). Asks first if rounds here were never sent.
 //   node results-run.js --pull-odds     download the odds percentiles that the odds collector uploaded (needed to judge signals)
 //   node results-run.js --wipe          the morning wipe: the backend AND this computer's results (asks first)
@@ -16,7 +17,7 @@ const { createBetKingLiveConfig } = require('./automation/betkingLiveConfig');
 const { resolveLeagues } = require('./automation/observer/leagues');
 const { createResultsWindow } = require('./automation/observer/resultsWindow');
 const { createHttp } = require('./automation/observer/oddsTransfer');
-const { runCycle, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts } = require('./automation/observer/runCycle');
+const { runCycle, sixNilReport, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts } = require('./automation/observer/runCycle');
 const { loadRules } = require('./automation/observer/signalCheck');
 const { argValue, createLog, loadBackend, launchBrowser, listUrlFor } = require('./automation/observer/runtime');
 
@@ -48,7 +49,9 @@ async function main() {
   const needBackend = () => { if (!request) { console.error('No backend is set up here. Run:  npm run laliga:sync-setup'); process.exit(1); } };
 
   if (argv.includes('--pull-odds')) { needBackend(); await pullPercentiles({ request, dir, log }); return; }
-  if (argv.includes('--upload')) { needBackend(); const result = await uploadAll({ leagues, request, dir, log, force: argv.includes('--force') }); console.log(result.conflicts.length ? 'Some leagues were NOT sent (see above).' : 'Done: the backend has everything saved here.'); return; }
+  const rulesForReport = () => loadRules(path.join(__dirname, 'automation', 'observer', 'rules-of-engagement', 'rules.json'));
+  if (argv.includes('--sixes')) { sixNilReport({ dir, rules: rulesForReport() }).forEach((line) => console.log(line)); return; }
+  if (argv.includes('--upload')) { needBackend(); sixNilReport({ dir, rules: rulesForReport() }).forEach((line) => console.log(line)); const result = await uploadAll({ leagues, request, dir, log, force: argv.includes('--force') }); console.log(result.conflicts.length ? 'Some leagues were NOT sent (see above).' : 'Done: the backend has everything saved here.'); return; }
   if (argv.includes('--pull')) {
     needBackend();
     const unsent = Object.values(unsentCounts(dir, leagues)).reduce((a, b) => a + b, 0);
@@ -83,14 +86,14 @@ async function main() {
         return (await reader.readCards(league)).cards;
       }
     };
-    log(`Results run, build 2026-12-02-e (${headless ? 'no window' : 'window shown'}): ${leagues.map((league) => league.key).join(', ')}.`);
+    log(`Results run, build 2026-12-02-f (${headless ? 'no window' : 'window shown'}): ${leagues.map((league) => league.key).join(', ')}.`);
     const report = await runCycle({ leagues, readLeague, dir, rules, log });
     if (report.failed.length) log(`Pictures and page text of what went wrong: ${evidenceDir}   (run  bash run.sh show  to watch it work, and send me those files)`);
   } finally { await context.close().catch(() => {}); }
 
   if (request && process.stdin.isTTY) {
     console.log('\nPress U now to send everything to the backend (any other key, or 10 seconds, to finish without sending).');
-    if ((await waitForKey(10)) === 'u') { console.log('Sending...'); await uploadAll({ leagues, request, dir, log }); }
+    if ((await waitForKey(10)) === 'u') { console.log(''); sixNilReport({ dir, rules }).forEach((line) => console.log(line)); console.log('\nSending...'); await uploadAll({ leagues, request, dir, log }); }
   }
 }
 
