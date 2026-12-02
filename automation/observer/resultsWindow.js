@@ -61,7 +61,17 @@ function createResultsWindow({ page, log = () => {}, listUrl, settleMs = 700, ev
     return page.evaluate(({ rootAttribute, tabAttribute }) => {
       const text = (element) => (element.textContent || '').replace(/\s+/g, ' ').trim();
       const shown = (element) => (element.innerText || '').replace(/\s+/g, ' ').trim();
-      const visible = (element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+      // "visible" = really on screen: inside the viewport AND the topmost thing at its centre. A copy of the window kept off-screen or
+      // under another layer (a closed drawer) has size and text but is not shown, and must not be mistaken for the open window.
+      const visible = (element) => {
+        const box = element.getBoundingClientRect();
+        if (!(box.width > 0 && box.height > 0)) return false;
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+        const top = document.elementFromPoint(x, y);
+        return Boolean(top) && (top === element || element.contains(top) || top.contains(element));
+      };
       const PAGE = /More\s+Markets|All\s+Fixtures|\bPOPULAR\b|Double\s+Chance/i;
       const TITLE = /Kings\s+(League|Liga|Champions|Italiano|Bund)/i;
       const leaves = [...document.querySelectorAll('body *')].filter((element) => element.childElementCount === 0 && visible(element));

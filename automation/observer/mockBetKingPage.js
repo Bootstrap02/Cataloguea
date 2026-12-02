@@ -16,7 +16,7 @@ function resultsHtml(league, idBase) {
   return out;
 }
 
-function build({ inlineNav = false, headerOutside = false, delayMs = 0, errorUntilRefresh = false, strictClicks = false } = {}) {
+function build({ inlineNav = false, headerOutside = false, delayMs = 0, errorUntilRefresh = false, strictClicks = false, ghostWindow = false } = {}) {
   const data = {};
   for (const league of LEAGUES) data[league.key] = { title: TITLES[league.key], results: resultsHtml(league, 5500 + league.key.length) };
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>
@@ -29,7 +29,7 @@ function build({ inlineNav = false, headerOutside = false, delayMs = 0, errorUnt
   <div class="chips"><span>Week 5</span><span>Week 6</span><button data-testid="standings-button" onclick="openWin(event)">≡</button></div>
   ${inlineNav ? '<div class="inlinenav"><span>Standings</span><span>Results</span></div>' : ''}
   <div class="betting"><div>POPULAR More Markets</div><div>1X2 Double Chance O/U 2.5 GG/NG</div><div>All Fixtures this round</div><div>FT EVE 1 - 0 NEW 78'</div><div>Week 5 1X2 1 X 2 BRE - FUL 1.96 3.26 4.26</div></div>
-  <div id="win"><div id="wh">${headerOutside ? '' : '<b id="title">Kings League</b>'}<button id="x" onclick="closeWin()">X</button></div>
+  ${ghostWindow ? '<div id="ghost" style="position:fixed;left:-3000px;top:80px;width:420px;height:300px"><b>Kings League</b><div><span>Standings</span> <span>Results</span></div><div>Team P W D L GF GA GD PTS Form. Nothing has been loaded in this closed drawer yet, so it holds no rounds at all, only its frame.</div></div>' : ''}<div id="win"><div id="wh">${headerOutside ? '' : '<b id="title">Kings League</b>'}<button id="x" onclick="closeWin()">X</button></div>
     <div class="wtabs"><span id="tS" onclick="show('S')">Standings</span><span id="tR" onclick="show('R')">Results</span></div>
     <div id="lst"></div></div></div>
   <script>
