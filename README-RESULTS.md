@@ -7,7 +7,12 @@ keeps only the last 10 rounds (3 minutes each). No browser window opens (like th
 - `tally-<league>.json`    the small running tally (missed seasons per team and option, and the options still open this season)
 - `results-<league>.ndjson` every round read, one line each: league, season marker, week, every match's HT and FT
 - `percentiles.json`       the odds percentiles downloaded earlier (see below)
+- `signals-log.ndjson`     every signal (entry point) ever printed, one line each with the time and its conditions
 - `last-run.json`          the last run's summary
+
+**Only a season seen from week 1 counts.** Nothing is recorded until the Results window shows week 1 of a season (just like the
+odds collector). A window that shows weeks 20-29 prints `waiting for week 1 of the next season ... those were NOT saved`. The
+window keeps about 30 minutes, so run within 30 minutes of week 1 to catch it; miss it and that league waits for the next season.
 
 **Sending to the backend is yours to decide.** At the end of a run, press **U** within 10 seconds to send. Or any time:
 `bash run.sh upload`. It sends only the rounds the backend does not have yet, then the tally. If the backend holds a different
@@ -21,7 +26,12 @@ backend's copy with this computer's; `bash run.sh pull` takes the backend's inst
 percentiles in `percentiles.json`. Without it a run still records but cannot judge signals.
 
 **A signal** = missed enough seasons for its percentile band (0-16 = 2 seasons, 17-24 = 3, 25-32 = 4 ...; `rules-of-engagement/rules.json`)
-AND not yet shown up this season. The big teams' 6-0 is capped at 10 seasons. Every signal prints its percentile range.
+AND not yet shown up this season. The big teams' 6-0 is capped at 10 seasons. Every signal prints its percentile range, the
+seasons needed against the seasons missed, the weeks left and the stake target, and is saved in `signals-log.ndjson`.
+
+**6-0 watch:** `bash run.sh sixes` (also printed when you press U / `upload`) lists the big teams that have NOT had a 6-0 win
+since the last wipe, with how many of the 10 trigger seasons each has missed. Premier League: Arsenal, Man City, Liverpool,
+Chelsea, Man United. La Liga: Real Madrid, Barcelona, Atletico. Serie A: Juventus, Inter, Milan, Napoli. Champions is excluded.
 
 **Every morning:** `bash run.sh wipe` (type YES) empties the backend and this computer's results.
 **For analysis:** `bash run.sh export` packs the saved results into `~/results-export-<date>.tar.gz`: send it, plus the odds from Catalogueb

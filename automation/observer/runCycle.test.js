@@ -87,6 +87,23 @@ test('without saved percentiles there is no signal, only a count and a hint', as
   assert.ok(lines.some((line) => /pull-odds/.test(line)));
 });
 
+test('a window that does not show week 1 saves nothing, and every signal is written to signals-log.ndjson', async () => {
+  const dir = dirOf();
+  const mid = await run(dir, cards('S1', 20, 29));
+  assert.equal(mid.leagues.epl.added, 0, 'weeks 20-29 are not saved: week 1 was never seen');
+  assert.ok(!fs.existsSync(path.join(dir, 'results-epl.ndjson')));
+  savePercentiles(dir, { [A]: { 'CS_6-0': 10 } });
+  await run(dir, cards('S1', 1, 38));
+  await run(dir, cards('S2', 1, 38));
+  const report = await run(dir, cards('S3', 1, 3));
+  assert.ok(report.signals.length >= 1);
+  const lines = fs.readFileSync(path.join(dir, 'signals-log.ndjson'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const row = lines.find((entry) => entry.optionId === 'CS_6-0' && entry.team === A);
+  assert.equal(row.percentileRange, '0-16');
+  assert.equal(row.seasonsNeeded, 2);
+  assert.equal(row.stake, 500);
+});
+
 test('upload (the U key) sends only the rounds the backend does not have, and the tally; a second upload sends nothing new', async () => {
   const dir = dirOf();
   const backend = fakeBackend();

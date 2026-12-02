@@ -6,8 +6,9 @@ case "${1:-}" in
   upload)    shift; exec bash start-results.sh upload "$@" ;;
   pull)      exec bash start-results.sh pull ;;
   pull-odds) exec bash start-results.sh pull-odds ;;
+  sixes)     exec bash start-results.sh sixes ;;
   wipe)      exec bash start-results.sh wipe ;;
   export)    exec bash start-results.sh export ;;
   test)      exec node --test automation/observer/*.test.js ;;
-  *) echo "Use: bash run.sh results | show | upload | pull | pull-odds | wipe | export | test" ;;
+  *) echo "Use: bash run.sh results | show | upload | pull | pull-odds | sixes | wipe | export | test" ;;
 esac

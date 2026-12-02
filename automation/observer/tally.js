@@ -17,7 +17,7 @@ function startSeason(tally, league, card, now) {
   tally.season += 1;
   tally.current = { firstWeek: card.week, partial: card.week > 1, gaps: [], weeks: 0, complete: false, closed: false, startedAt: now().toISOString() };
   for (const team of league.teams) {
-    const entry = tally.teams[team] || (tally.teams[team] = { missed: {}, pending: [] });
+    const entry = tally.teams[team] || (tally.teams[team] = { missed: {}, pending: [], sixNil: null });
     entry.pending = [...OPTION_IDS];
   }
 }
@@ -44,7 +44,12 @@ function finishSeason(tally, now) {
 function applyCard(tally, league, card, now = () => new Date()) {
   const events = [];
   if (tally.season > 0 && card.leagueId === tally.leagueId && card.week <= tally.lastWeek) return { skipped: true, events };   // already seen
+  // Only a season seen from WEEK 1 is recorded at all. Between seasons (or when none has started yet) every round except week 1 is ignored,
+  // exactly like the odds collector, which waits for week 1.
+  const active = tally.current && !tally.current.closed && !tally.current.partial;
+  if (!active && card.week !== 1) return { skipped: true, waiting: true, events: [{ type: 'waiting', week: card.week }] };
   const changedId = tally.season > 0 && tally.leagueId && card.leagueId && card.leagueId !== tally.leagueId;
+  if ((tally.season === 0 || card.week <= tally.lastWeek || changedId) && card.week !== 1) return { skipped: true, waiting: true, events: [{ type: 'waiting', week: card.week }] };   // a new season is only ever started at week 1
   if (tally.season === 0 || card.week <= tally.lastWeek || changedId) {
     if (tally.current) { const closed = finishSeason(tally, now); if (closed) events.push(closed); }
     startSeason(tally, league, card, now);
@@ -62,6 +67,7 @@ function applyCard(tally, league, card, now = () => new Date()) {
       const entry = tally.teams[team];
       if (!entry || !entry.pending.length) continue;
       const hits = new Set(optionsHit({ ht: row.ht, ft: row.ft }, side));
+      if (hits.has('CS_6-0')) entry.sixNil = { count: (entry.sixNil?.count || 0) + 1, season: tally.season, week: card.week };   // kept for the whole day: the 6-0 watch
       if (hits.size) entry.pending = entry.pending.filter((id) => !hits.has(id));
     }
   }
