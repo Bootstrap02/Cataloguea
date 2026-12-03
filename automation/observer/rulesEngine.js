@@ -3,16 +3,19 @@
 const { OPTIONS, BY_ID, oddsFor } = require('./options');
 const { buildOccurrences, missedSeasons } = require('./charts');
 const { topQuarterAverage } = require('./percentile');
+const bands = require('./bands');
 
-// percentile -> { band, seasons, stake }
+// percentile -> { band, bandRange, seasons, bandSeasons, stake }
+//   seasons = the completed seasons without the option that the band needs (rules.maxSeasons caps it when set); bandSeasons = the same without the cap
 function ruleFor(percentile, rules) {
-  const band = percentile <= rules.firstBandUpTo ? 0 : Math.ceil((percentile - rules.firstBandUpTo) / rules.bandWidth);
-  const seasons = rules.firstBandSeasons + band * rules.extraSeasonsPerBand;
+  const band = bands.bandOf(percentile, rules);
+  const bandSeasons = rules.firstBandSeasons + band * rules.extraSeasonsPerBand;
+  const seasons = bands.seasonsOf(band, rules);
   const ladder = rules.baseStake + band * rules.stakeStep;
   const stake = rules.capAppliesTo === 'final'
     ? Math.min(ladder * rules.multiplier, rules.stakeCap)
     : Math.min(ladder, rules.stakeCap) * rules.multiplier;
-  return { band, seasons, stake, base: Math.min(ladder, rules.stakeCap) };
+  return { band, bandRange: bands.bandRange(band, rules), seasons, bandSeasons, stake, base: Math.min(ladder, rules.stakeCap) };
 }
 
 // odds records of ONE complete odds cycle -> { TEAM: { OPTION_ID: [odds in each of its fixtures] } }
@@ -87,7 +90,7 @@ function decideToSend(signals, sent) {
 function describe(signal) {
   return [
     `${signal.teamName || signal.team} (${signal.leagueName}): no ${signal.option} for ${signal.missed} completed season(s).`,
-    `Percentile (average of the highest quarter of its ${signal.odds} odds): ${signal.percentile}  ->  band ${signal.band}: needs ${signal.seasons} season(s) missed.`,
+    `Percentile (average of the highest quarter of its ${signal.odds} odds): ${signal.percentile}  ->  band ${signal.band} (${signal.bandRange}): needs ${signal.seasons} season(s) missed.`,
     `Stake target: N${signal.stake} (base N${signal.base} x multiplier ${signal.multiplier}).`,
   ];
 }

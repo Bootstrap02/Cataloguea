@@ -28,7 +28,8 @@ function finishSeason(tally, now) {
   season.closed = true;
   season.endedAt = now().toISOString();
   const clean = season.complete && !season.partial && season.gaps.length === 0;
-  if (!clean) return { type: 'season-not-counted', season: tally.season, partial: season.partial, gaps: season.gaps.length, complete: season.complete };
+  const closing = { season: tally.season, startedAt: season.startedAt, complete: season.complete, gapWeeks: [...season.gaps] };
+  if (!clean) return { type: 'season-not-counted', ...closing, partial: season.partial, gaps: season.gaps.length };
   const chained = tally.lastCleanSeason === tally.season - 1;
   for (const entry of Object.values(tally.teams)) {
     const before = chained ? entry.missed : {};
@@ -37,7 +38,7 @@ function finishSeason(tally, now) {
     entry.missed = after;                                                  // an option that hit goes back to 0 (left out)
   }
   tally.lastCleanSeason = tally.season;
-  return { type: 'season-counted', season: tally.season, chained };
+  return { type: 'season-counted', ...closing, chained };
 }
 
 // card: { leagueId, week, rows: [{ home, away, ht:[h,a], ft:[h,a] }] }, cards oldest first. Mutates the tally.
@@ -53,11 +54,11 @@ function applyCard(tally, league, card, now = () => new Date()) {
   if (tally.season === 0 || card.week <= tally.lastWeek || changedId) {
     if (tally.current) { const closed = finishSeason(tally, now); if (closed) events.push(closed); }
     startSeason(tally, league, card, now);
-    events.push({ type: 'season-started', season: tally.season, firstWeek: card.week, partial: card.week > 1 });
+    events.push({ type: 'season-started', season: tally.season, startedAt: tally.current.startedAt, firstWeek: card.week, partial: card.week > 1 });
   } else if (card.week > tally.lastWeek + 1) {
     const missing = Array.from({ length: card.week - tally.lastWeek - 1 }, (_, i) => tally.lastWeek + 1 + i);
     tally.current.gaps.push(...missing);
-    events.push({ type: 'gap', season: tally.season, from: missing[0], to: missing[missing.length - 1] });
+    events.push({ type: 'gap', season: tally.season, startedAt: tally.current.startedAt, from: missing[0], to: missing[missing.length - 1] });
   }
   tally.lastWeek = card.week;
   tally.leagueId = card.leagueId;
@@ -68,7 +69,11 @@ function applyCard(tally, league, card, now = () => new Date()) {
       if (!entry || !entry.pending.length) continue;
       const hits = new Set(optionsHit({ ht: row.ht, ft: row.ft }, side));
       if (hits.has('CS_6-0')) entry.sixNil = { count: (entry.sixNil?.count || 0) + 1, season: tally.season, week: card.week };   // kept for the whole day: the 6-0 watch
-      if (hits.size) entry.pending = entry.pending.filter((id) => !hits.has(id));
+      if (hits.size) {
+        // an option that was still pending and shows up now: a 'hit' event (the paper tracker settles its open signals with these)
+        for (const id of entry.pending) if (hits.has(id)) events.push({ type: 'hit', team, optionId: id, season: tally.season, startedAt: tally.current.startedAt, week: card.week });
+        entry.pending = entry.pending.filter((id) => !hits.has(id));
+      }
     }
   }
   events.push({ type: 'week', season: tally.season, week: card.week, matches: card.rows.length });

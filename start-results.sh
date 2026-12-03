@@ -5,8 +5,9 @@
 #   bash start-results.sh upload       send what is saved here to the backend       (add --force to overwrite the backend's copy)
 #   bash start-results.sh pull         make this computer the backend's copy (a new laptop)
 #   bash start-results.sh pull-odds    download the odds percentiles the odds collector uploaded
-#   bash start-results.sh percentiles [TEAM]   see the saved percentiles and how they spread over the bands (width 8 and 12)
+#   bash start-results.sh percentiles [TEAM]   see the saved percentiles and how they spread over the bands (and which band scheme covers most)
 #   bash start-results.sh sixes       which big teams have NOT had a 6-0 yet today
+#   bash start-results.sh paper        the paper tracking: every signal so far and whether it hit (no money)
 #   bash start-results.sh wipe         the morning wipe: the backend AND this computer's results (asks first)
 #   bash start-results.sh export       pack the saved results into one file in your home folder, to send for analysis
 #   anything after the mode is passed on, for example:  bash start-results.sh run --league epl,champions
@@ -25,13 +26,14 @@ case "$MODE" in
   pull-odds) exec node results-run.js --pull-odds ${EXTRA[@]+"${EXTRA[@]}"} ;;
   percentiles) exec node results-run.js --percentiles ${EXTRA[@]+"${EXTRA[@]}"} ;;
   sixes)     exec node results-run.js --sixes ${EXTRA[@]+"${EXTRA[@]}"} ;;
+  paper)     exec node results-run.js --paper ${EXTRA[@]+"${EXTRA[@]}"} ;;
   wipe)      exec node results-run.js --wipe ${EXTRA[@]+"${EXTRA[@]}"} ;;
   export)
     DIR="automation/artifacts/observer"
     OUT="$HOME/results-export-$(date +%F-%H%M).tar.gz"
-    FILES=$(cd "$DIR" 2>/dev/null && ls tally-*.json results-*.ndjson percentiles.json last-run.json signals-log.ndjson 2>/dev/null)
+    FILES=$(cd "$DIR" 2>/dev/null && ls tally-*.json results-*.ndjson percentiles.json last-run.json signals-log.ndjson paper-signals.json winners-log.ndjson 2>/dev/null)
     [ -n "$FILES" ] || { echo "Nothing saved here yet."; exit 1; }
     (cd "$DIR" && tar -czf "$OUT" $FILES) && echo "Packed into $OUT"
     ;;
-  *) echo "Unknown mode '$MODE'. Use: run | show | upload | pull | pull-odds | percentiles | sixes | wipe | export"; exit 1 ;;
+  *) echo "Unknown mode '$MODE'. Use: run | show | upload | pull | pull-odds | percentiles | sixes | paper | wipe | export"; exit 1 ;;
 esac

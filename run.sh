@@ -8,8 +8,9 @@ case "${1:-}" in
   pull-odds)   exec bash start-results.sh pull-odds ;;
   percentiles) shift; exec bash start-results.sh percentiles "$@" ;;
   sixes)       exec bash start-results.sh sixes ;;
+  paper)       exec bash start-results.sh paper ;;
   wipe)        exec bash start-results.sh wipe ;;
   export)      exec bash start-results.sh export ;;
   test)        exec node --test automation/observer/*.test.js ;;
-  *) echo "Use: bash run.sh results | show | upload | pull | pull-odds | percentiles | sixes | wipe | export | test" ;;
+  *) echo "Use: bash run.sh results | show | upload | pull | pull-odds | percentiles | sixes | paper | wipe | export | test" ;;
 esac

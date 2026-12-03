@@ -27,8 +27,8 @@ project) does that and uploads them to the shared database, and this program fet
 - At start and then every 30 minutes (so also at 12 a.m. every day) it asks the database for the odds the collector completed, and keeps
   them in its own local odds state. A new cycle replaces the old one.
 - THE PERCENTILE TABLE: for each team and each of the 22 stake options, the percentile = the average of the highest quarter of the team's
-  odds (38 odds -> the 10 biggest, 34 -> the 9 biggest). Bands of 8: 16 and below needs 2 seasons without the option and a stake target
-  of N500, 17-24 needs 3 and N1000, 25-32 needs 4 and N1500, ... The seasons keep growing, the stake stops at N2500. `multiplier` in
+  odds (38 odds -> the 10 biggest, 34 -> the 9 biggest). Bands that grow wider (scheme B): 20 and below needs 2 seasons without the option and a stake target
+  of N500, 20-38 needs 3 and N1000, 38-69 needs 4 and N1500, 69-121 needs 5 and N2000, ... The seasons keep growing, the stake stops at N2500. `multiplier` in
   `automation/observer/rules-of-engagement/rules.json` multiplies the stakes. The table is rebuilt after every new odds cycle and every completed season.
 - When a row is TRIGGERED a signal goes out (email + Telegram) with the team's full name. It is sent once, and again only if it grows
   (one more season missed) or the stake changes.

@@ -79,20 +79,36 @@ test('the percentile is the average of the highest quarter of the odds', () => {
   assert.equal(topQuarterAverage([10, 12.5]), 12.5);
 });
 
-test('the rules of engagement: bands of 8, seasons grow, money stops at 2500, the multiplier works', () => {
+test('the rules of engagement: bands grow wider, seasons grow, money stops at 2500, the multiplier works', () => {
   const at = (percentile, rules = RULES) => ruleFor(percentile, rules);
   assert.deepEqual([at(10).band, at(10).seasons, at(10).stake], [0, 2, 500]);
-  assert.deepEqual([at(16).band, at(16).seasons, at(16).stake], [0, 2, 500]);
-  assert.deepEqual([at(17).band, at(17).seasons, at(17).stake], [1, 3, 1000]);
-  assert.deepEqual([at(24).band, at(24).seasons, at(24).stake], [1, 3, 1000]);
-  assert.deepEqual([at(25).band, at(25).seasons, at(25).stake], [2, 4, 1500]);
-  assert.deepEqual([at(32).band, at(32).seasons], [2, 4]);
-  assert.deepEqual([at(33).band, at(33).seasons, at(33).stake], [3, 5, 2000]);
-  assert.deepEqual([at(41).band, at(41).seasons, at(41).stake], [4, 6, 2500]);
-  assert.deepEqual([at(80).seasons, at(80).stake], [10, 2500], 'seasons keep growing, the money does not');
+  assert.deepEqual([at(20).band, at(20).seasons, at(20).stake], [0, 2, 500], '20 is on the edge: the lower band');
+  assert.deepEqual([at(21).band, at(21).seasons, at(21).stake], [1, 3, 1000]);
+  assert.deepEqual([at(38).band, at(38).seasons, at(38).stake], [1, 3, 1000]);
+  assert.deepEqual([at(39).band, at(39).seasons, at(39).stake], [2, 4, 1500]);
+  assert.deepEqual([at(69).band, at(69).seasons], [2, 4]);
+  assert.deepEqual([at(70).band, at(70).seasons, at(70).stake], [3, 5, 2000]);
+  assert.deepEqual([at(122).band, at(122).seasons, at(122).stake], [4, 6, 2500]);
+  assert.deepEqual([at(2260).seasons, at(2260).stake], [11, 2500], 'seasons keep growing, the money does not');
   assert.equal(at(10, { ...RULES, multiplier: 2 }).stake, 1000);
-  assert.equal(at(80, { ...RULES, multiplier: 2 }).stake, 5000, 'cap on the ladder, then the multiplier');
-  assert.equal(at(80, { ...RULES, multiplier: 2, capAppliesTo: 'final' }).stake, 2500, 'or the cap on the final number');
+  assert.equal(at(2260, { ...RULES, multiplier: 2 }).stake, 5000, 'cap on the ladder, then the multiplier');
+  assert.equal(at(2260, { ...RULES, multiplier: 2, capAppliesTo: 'final' }).stake, 2500, 'or the cap on the final number');
+});
+
+test('the band scheme is a setting: other growth, the old flat bands, and an optional cap on the seasons', () => {
+  const at = (percentile, rules) => ruleFor(percentile, rules);
+  const flat = { ...RULES, firstBandUpTo: 16, firstBandWidth: 8, bandGrowth: 1 };
+  assert.deepEqual([at(16, flat).seasons, at(17, flat).seasons, at(25, flat).seasons, at(33, flat).seasons, at(80, flat).seasons], [2, 3, 4, 5, 10], 'growth 1 = the old equal bands of 8');
+  const oldFile = { ...RULES, firstBandUpTo: 16, bandWidth: 8 };
+  delete oldFile.firstBandWidth; delete oldFile.bandGrowth;
+  assert.equal(at(80, oldFile).seasons, 10, 'an old rules.json with only bandWidth still works');
+  const c = { ...RULES, firstBandUpTo: 20, firstBandWidth: 20, bandGrowth: 1.8 };
+  assert.deepEqual([at(40, c).band, at(41, c).band, at(76, c).band, at(77, c).band], [1, 2, 2, 3], 'scheme C edges 20, 40, 76, 141');
+  assert.equal(at(2260, RULES).seasons, 11);
+  assert.equal(at(2260, { ...RULES, maxSeasons: 12 }).seasons, 11, 'a cap of 12 does not touch 11');
+  assert.equal(at(8000, { ...RULES, maxSeasons: 12 }).seasons, 12, 'but it stops 13');
+  assert.equal(at(8000, { ...RULES, maxSeasons: 12 }).bandSeasons, 13, 'bandSeasons keeps what the band alone would need');
+  assert.throws(() => at(10, { ...RULES, bandGrowth: 0.5 }), /bandGrowth/);
 });
 
 test('odds records become each team\'s odds for each option', () => {

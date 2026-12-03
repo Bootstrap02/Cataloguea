@@ -99,7 +99,7 @@ test('a window that does not show week 1 saves nothing, and every signal is writ
   assert.ok(report.signals.length >= 1);
   const lines = fs.readFileSync(path.join(dir, 'signals-log.ndjson'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   const row = lines.find((entry) => entry.optionId === 'CS_6-0' && entry.team === A);
-  assert.equal(row.percentileRange, '0-16');
+  assert.equal(row.percentileRange, '0-20');
   assert.equal(row.seasonsNeeded, 2);
   assert.equal(row.stake, 500);
 });
@@ -183,13 +183,15 @@ test('a league that cannot be read is reported and left alone; the others are st
   assert.ok(!fs.existsSync(path.join(dir, 'tally-laliga.json')));
 });
 
-test('the percentile bands read as the owner says them: 0-16 = 2 seasons, 17-24 = 3, 25-32 = 4 ...', () => {
+test('the percentile bands grow: 0-20 = 2 seasons, 20-38 = 3, 38-69 = 4, 69-121 = 5 ... (scheme B in rules.json)', () => {
   const { bandRange } = require('./signals');
   const { ruleFor } = require('./rulesEngine');
-  assert.deepEqual([0, 1, 2, 3].map((band) => bandRange(band, rules)), ['0-16', '17-24', '25-32', '33-40']);
-  for (const [percentile, seasons, range] of [[10, 2, '0-16'], [16, 2, '0-16'], [17, 3, '17-24'], [24, 3, '17-24'], [25, 4, '25-32'], [32, 4, '25-32'], [33, 5, '33-40']]) {
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map((band) => bandRange(band, rules)), ['0-20', '20-38', '38-69', '69-121', '121-209', '209-359']);
+  for (const [percentile, seasons, range, stake] of [[10, 2, '0-20', 500], [20, 2, '0-20', 500], [20.1, 3, '20-38', 1000], [38, 3, '20-38', 1000], [38.5, 4, '38-69', 1500], [69, 4, '38-69', 1500], [70, 5, '69-121', 2000], [121, 5, '69-121', 2000], [122, 6, '121-209', 2500], [2260, 11, '1788-3044', 2500]]) {
     const rule = ruleFor(percentile, rules);
     assert.equal(rule.seasons, seasons, `percentile ${percentile}`);
+    assert.equal(rule.bandRange, range, `percentile ${percentile}`);
+    assert.equal(rule.stake, stake, `percentile ${percentile}`);
     assert.equal(require('./signals').bandRange(rule.band, rules), range);
   }
 });
@@ -200,16 +202,16 @@ test('the big teams\' 6-0 is capped at 10 seasons in the three domestic leagues,
   const run = (league, team, missed, percentile) => computeSignals({ tally: makeTally(league, team, missed), league, percentiles: { [team]: { 'CS_6-0': percentile } }, rules });
   const [laligaLeague] = resolveLeagues('laliga');
   const [champions] = resolveLeagues('champions');
-  // percentile 400 would need 2 + ceil(384 / 8) = 50 seasons; a listed team needs only 10
-  const liv = run(epl, 'LIV', 10, 400);
+  // percentile 2260 (a typical 6-0) sits in band 9 and would need 11 seasons; a listed team needs only 10
+  const liv = run(epl, 'LIV', 10, 2260);
   assert.equal(liv.signals.length, 1);
   assert.equal(liv.signals[0].seasons, 10);
-  assert.match(describeSignal(liv.signals[0]).join('\n'), /CONDITION: percentile 400 is in the 392-400 range|CONDITION: percentile 400 is in the \d+-\d+ range, which needs 10/);
+  assert.match(describeSignal(liv.signals[0]).join('\n'), /CONDITION: percentile 2260 is in the 1788-3044 range|CONDITION: percentile 2260 is in the \d+-\d+ range, which needs 10/);
   assert.match(describeSignal(liv.signals[0]).join('\n'), /capped at 10 seasons/);
-  assert.equal(run(epl, 'LIV', 9, 400).signals.length, 0, '9 seasons is not enough');
-  assert.equal(run(epl, 'EVE', 10, 400).signals.length, 0, 'Everton is not a listed team: it needs its full band');
-  assert.equal(run(laligaLeague, 'RMA', 10, 400).signals.length, 1);
-  assert.equal(run(champions, 'RMA', 10, 400).signals.length, 0, 'Champions is excluded from the special rule');
+  assert.equal(run(epl, 'LIV', 9, 2260).signals.length, 0, '9 seasons is not enough');
+  assert.equal(run(epl, 'EVE', 10, 2260).signals.length, 0, 'Everton is not a listed team: it needs its full band');
+  assert.equal(run(laligaLeague, 'RMA', 10, 2260).signals.length, 1);
+  assert.equal(run(champions, 'RMA', 10, 2260).signals.length, 0, 'Champions is excluded from the special rule');
   // a low percentile needs fewer seasons than the cap: the lower number wins
   assert.equal(run(epl, 'ARS', 2, 10).signals.length, 1);
 });

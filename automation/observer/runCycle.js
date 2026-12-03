@@ -13,6 +13,7 @@ const path = require('node:path');
 const { newTally, applyCard } = require('./tally');
 const { computeSignals, describeSignal } = require('./signals');
 const { resolveLeagues } = require('./leagues');
+const paper = require('./paperTrack');
 
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { return fallback; } };
 const writeJson = (file, value) => { const temporary = `${file}.tmp`; fs.writeFileSync(temporary, `${JSON.stringify(value)}\n`); fs.renameSync(temporary, file); };
@@ -42,7 +43,7 @@ async function runCycle({ leagues, readLeague, dir, rules, log = console.log, no
   if (!stored) log('  No percentiles are saved on this computer yet, so no signal can be judged. Run:  bash run.sh pull-odds  (after the odds collector has uploaded a season).');
   else log(`  Percentiles saved here: downloaded ${stored.pulledAt || '?'}.`);
 
-  const report = { leagues: {}, signals: [], waiting: 0, noOdds: 0, failed: [] };
+  const report = { leagues: {}, signals: [], waiting: 0, noOdds: 0, failed: [], paper: { won: [], missed: [], unknown: [], added: [] } };
   for (const league of leagues) {
     let cards;
     try { cards = await readLeague(league); log(`  [${league.key}] read ${cards.length} round(s) from the Results window.`); } catch (error) { report.failed.push(league.key); log(`  [${league.key}] could not be read: ${String(error.message).split('\n')[0]}`); continue; }
@@ -71,7 +72,11 @@ async function runCycle({ leagues, readLeague, dir, rules, log = console.log, no
     if (applied.length) fs.appendFileSync(f.results, `${applied.map((card) => JSON.stringify({ league: league.key, leagueId: String(card.leagueId), week: card.week, savedAt: now().toISOString(), matches: card.rows.map((row) => ({ home: row.home, away: row.away, ht: row.ht, ft: row.ft })) })).join('\n')}\n`);
     saveTally(dir, league, tally, base.baseVersion, now);
 
+    // paper tracking: settle the signals shown in earlier runs with what this run saw, then record the signals shown now
+    const settled = paper.settle({ dir, league, events, now });
+    for (const key of ['won', 'missed', 'unknown']) report.paper[key].push(...settled[key]);
     const found = computeSignals({ tally, league, percentiles: stored?.leagues?.[league.key]?.percentiles, rules });
+    report.paper.added.push(...paper.register({ dir, league, tally, signals: found.signals, now }));
     report.signals.push(...found.signals);
     report.waiting += found.waiting.length;
     report.noOdds += found.noOdds.length;
@@ -80,6 +85,14 @@ async function runCycle({ leagues, readLeague, dir, rules, log = console.log, no
   }
 
   log('');
+  if (report.paper.won.length) {
+    log(`*** ${report.paper.won.length} WINNER(S): signals shown earlier that have now landed ***\u0007`);
+    for (const entry of report.paper.won) log(`  WINNER  ${paper.describeWin(entry)}`);
+    log('(every winner is saved in winners-log.ndjson)');
+    log('');
+  }
+  for (const entry of report.paper.missed) log(`  season over, no hit: ${entry.teamName} (${entry.leagueName}) ${entry.option} (entered week ${entry.firedWeek}, range ${entry.bandRange}, stake target N${entry.stake})`);
+  for (const entry of report.paper.unknown) log(`  could not be settled: ${entry.teamName} (${entry.leagueName}) ${entry.option}: ${entry.note}`);
   if (report.signals.length) {
     log(`*** ${report.signals.length} SIGNAL(S) READY TO PLACE ***\u0007`);
     for (const signal of report.signals) for (const line of describeSignal(signal)) log(line);
@@ -87,9 +100,9 @@ async function runCycle({ leagues, readLeague, dir, rules, log = console.log, no
   if (report.waiting) log(`${report.waiting} option(s) have missed some seasons but not enough for their percentile yet.`);
   if (report.noOdds) log(`${report.noOdds} option(s) have missed 2+ seasons but have no percentile saved here.`);
   if (report.failed.length) log(`NOT READ this time: ${report.failed.join(', ')}. Run again soon: the window keeps only about 30 minutes.`);
-  if (report.signals.length) {   // a permanent record of every entry point, with its conditions
-    fs.appendFileSync(path.join(dir, 'signals-log.ndjson'), `${report.signals.map((signal) => JSON.stringify({ at: now().toISOString(), league: signal.league, team: signal.team, teamName: signal.teamName, option: signal.option, optionId: signal.optionId, percentile: signal.percentile, percentileRange: signal.bandRange, seasonsNeeded: signal.seasons, seasonsMissed: signal.missed, weeksLeft: signal.weeksLeft, stake: signal.stake, special: signal.special })).join('\n')}\n`);
-    log('(every signal is also saved in signals-log.ndjson)');
+  if (report.paper.added.length) {   // a permanent record of every entry point, written once, when the signal first shows in a season, with its conditions
+    fs.appendFileSync(path.join(dir, 'signals-log.ndjson'), `${report.paper.added.map((entry) => JSON.stringify({ at: entry.firedAt, league: entry.league, team: entry.team, teamName: entry.teamName, option: entry.option, optionId: entry.optionId, percentile: entry.percentile, percentileRange: entry.bandRange, band: entry.band, seasonsNeeded: entry.seasonsNeeded, seasonsMissed: entry.seasonsMissed, season: entry.season, week: entry.firedWeek, weeksLeft: entry.weeksLeft, stake: entry.stake, baseStake: entry.base, multiplier: entry.multiplier, special: entry.special })).join('\n')}\n`);
+    log(`(${report.paper.added.length} new entry point(s) saved in signals-log.ndjson with their conditions)`);
   }
   report.unsent = unsentCounts(dir, leagues);
   const waitingToSend = Object.values(report.unsent).reduce((a, b) => a + b, 0);
@@ -162,6 +175,7 @@ async function pullPercentiles({ request, dir, log = console.log, now = () => ne
 // the morning wipe, local side: every result, tally and sync file kept here (the downloaded percentiles stay)
 function clearLocal(dir) {
   let removed = 0;
+  paper.abandonOpen(dir);   // the open paper signals can no longer be settled: they become UNKNOWN (the paper ledger itself is kept)
   try { for (const file of fs.readdirSync(dir)) if (/^(tally|results|sync)-.*\.(json|ndjson)$/.test(file) || file === 'last-run.json') { fs.rmSync(path.join(dir, file)); removed += 1; } } catch (error) { /* nothing there */ }
   return removed;
 }
