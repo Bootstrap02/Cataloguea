@@ -2,6 +2,7 @@
 //   node results-run.js                 one run: read the four leagues (no window), save here, print any signal.
 //                                       At the end: press U within 10 seconds to send everything to the backend, or ignore it.
 //   node results-run.js --upload        send what is saved here to the backend (no browser).   add --force to overwrite the backend
+//   node results-run.js --percentiles [TEAM]   see the saved percentiles: how they spread over the bands (width 8 and 12), a CSV, or one team
 //   node results-run.js --sixes        which big teams have NOT had a 6-0 yet today (also printed when you press U / upload)
 //   node results-run.js --pull          make this computer the backend's copy (a new laptop). Asks first if rounds here were never sent.
 //   node results-run.js --pull-odds     download the odds percentiles that the odds collector uploaded (needed to judge signals)
@@ -19,6 +20,7 @@ const { createResultsWindow } = require('./automation/observer/resultsWindow');
 const { createHttp } = require('./automation/observer/oddsTransfer');
 const { runCycle, sixNilReport, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts } = require('./automation/observer/runCycle');
 const { loadRules } = require('./automation/observer/signalCheck');
+const percentileView = require('./automation/observer/percentileView');
 const { argValue, createLog, loadBackend, launchBrowser, listUrlFor } = require('./automation/observer/runtime');
 
 const ask = (question) => new Promise((resolve) => { const terminal = readline.createInterface({ input: process.stdin, output: process.stdout }); terminal.question(question, (answer) => { terminal.close(); resolve(answer.trim()); }); });
@@ -50,6 +52,7 @@ async function main() {
 
   if (argv.includes('--pull-odds')) { needBackend(); await pullPercentiles({ request, dir, log }); return; }
   const rulesForReport = () => loadRules(path.join(__dirname, 'automation', 'observer', 'rules-of-engagement', 'rules.json'));
+  if (argv.includes('--percentiles')) { const next = argv[argv.indexOf('--percentiles') + 1]; percentileView.report({ dir, rules: rulesForReport(), team: next && !next.startsWith('--') ? next : null }).forEach((line) => console.log(line)); return; }
   if (argv.includes('--sixes')) { sixNilReport({ dir, rules: rulesForReport() }).forEach((line) => console.log(line)); return; }
   if (argv.includes('--upload')) { needBackend(); sixNilReport({ dir, rules: rulesForReport() }).forEach((line) => console.log(line)); const result = await uploadAll({ leagues, request, dir, log, force: argv.includes('--force') }); console.log(result.conflicts.length ? 'Some leagues were NOT sent (see above).' : 'Done: the backend has everything saved here.'); return; }
   if (argv.includes('--pull')) {
@@ -86,7 +89,7 @@ async function main() {
         return (await reader.readCards(league)).cards;
       }
     };
-    log(`Results run, build 2026-12-02-f (${headless ? 'no window' : 'window shown'}): ${leagues.map((league) => league.key).join(', ')}.`);
+    log(`Results run, build 2026-12-02-g (${headless ? 'no window' : 'window shown'}): ${leagues.map((league) => league.key).join(', ')}.`);
     const report = await runCycle({ leagues, readLeague, dir, rules, log });
     if (report.failed.length) log(`Pictures and page text of what went wrong: ${evidenceDir}   (run  bash run.sh show  to watch it work, and send me those files)`);
   } finally { await context.close().catch(() => {}); }

@@ -5,6 +5,7 @@
 #   bash start-results.sh upload       send what is saved here to the backend       (add --force to overwrite the backend's copy)
 #   bash start-results.sh pull         make this computer the backend's copy (a new laptop)
 #   bash start-results.sh pull-odds    download the odds percentiles the odds collector uploaded
+#   bash start-results.sh percentiles [TEAM]   see the saved percentiles and how they spread over the bands (width 8 and 12)
 #   bash start-results.sh sixes       which big teams have NOT had a 6-0 yet today
 #   bash start-results.sh wipe         the morning wipe: the backend AND this computer's results (asks first)
 #   bash start-results.sh export       pack the saved results into one file in your home folder, to send for analysis
@@ -22,6 +23,7 @@ case "$MODE" in
   upload)    exec node results-run.js --upload ${EXTRA[@]+"${EXTRA[@]}"} ;;
   pull)      exec node results-run.js --pull ${EXTRA[@]+"${EXTRA[@]}"} ;;
   pull-odds) exec node results-run.js --pull-odds ${EXTRA[@]+"${EXTRA[@]}"} ;;
+  percentiles) exec node results-run.js --percentiles ${EXTRA[@]+"${EXTRA[@]}"} ;;
   sixes)     exec node results-run.js --sixes ${EXTRA[@]+"${EXTRA[@]}"} ;;
   wipe)      exec node results-run.js --wipe ${EXTRA[@]+"${EXTRA[@]}"} ;;
   export)
@@ -31,5 +33,5 @@ case "$MODE" in
     [ -n "$FILES" ] || { echo "Nothing saved here yet."; exit 1; }
     (cd "$DIR" && tar -czf "$OUT" $FILES) && echo "Packed into $OUT"
     ;;
-  *) echo "Unknown mode '$MODE'. Use: run | show | upload | pull | pull-odds | sixes | wipe | export"; exit 1 ;;
+  *) echo "Unknown mode '$MODE'. Use: run | show | upload | pull | pull-odds | percentiles | sixes | wipe | export"; exit 1 ;;
 esac
