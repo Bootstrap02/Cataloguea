@@ -10,6 +10,9 @@ const { belongsToLeague } = require('./leagueCheck');
 
 const GROUPS = [
   { group: 'HTFT', category: 'HT/FT', market: 'HT/FT', sentinel: ['1/X'] },
+  { group: 'TG', category: 'Total Goals', market: 'Total Goals', sentinel: ['0'] },
+  { group: 'CS', category: 'Correct Score', market: 'Correct Score', sentinel: ['6-0', '0-6'] },
+  { group: 'HTCS', category: 'Correct Score', market: 'HT Correct Score', sentinel: ['0-3', '1-2'] },
 ];
 
 // the site's label -> our label, per group (null = not one of ours)

@@ -14,7 +14,7 @@ const silent = () => {};
 const [A] = epl.teams;
 const key = `${A}-${epl.teams[1]}`;
 
-// cards newest first, as the Results window gives them. Every match is 1-1 (HT/FT 1X hits for nobody) unless `special` says otherwise.
+// cards newest first, as the Results window gives them. Every match is 1-1 (nothing hits) unless `special` says otherwise.
 function cards(leagueId, from, to, special = {}) {
   const out = [];
   for (let week = from; week <= to; week += 1) {
@@ -61,20 +61,19 @@ test('a run saves everything on this computer and never needs the backend', asyn
   assert.equal((await run(dir, cards('S1', 1, 12))).leagues.epl.added, 0);
 });
 
-test('two seasons then a third begun: 2 seasons are enough below percentile 20, 3 are needed above it, and a team that already had its 1X is left out', async () => {
+test('two seasons then a third begun: signal at band 0, waiting at band 1, and a hit option is left out (percentiles saved on this computer)', async () => {
   const dir = dirOf();
-  const [T1, T2, T3] = [epl.teams[0], epl.teams[2], epl.teams[4]];
-  savePercentiles(dir, { [T1]: { HTFT_1X: 10 }, [T2]: { HTFT_1X: 150 }, [T3]: { HTFT_1X: 10 } });
+  savePercentiles(dir, { [A]: { 'CS_6-0': 10, 'CS_5-0': 30, 'CS_4-0': 10 } });
   await run(dir, cards('S1', 1, 38));
   await run(dir, cards('S2', 1, 38));
   const lines = [];
-  const report = await run(dir, cards('S3', 1, 5, { [`2|${T3}`]: { ht: [1, 0], ft: [1, 1] } }), { log: (line) => lines.push(line) });
-  const keys = report.signals.map((signal) => signal.team);
-  assert.ok(keys.includes(T1), 'percentile 10 is below 20: 2 missed seasons are enough');
-  assert.ok(!keys.includes(T2), 'percentile 150 needs 3 seasons and has only missed 2');
-  assert.ok(!keys.includes(T3), 'T3 already had its 1X in week 2 of this season');
+  const report = await run(dir, cards('S3', 1, 5, { [`2|${A}`]: { ht: [0, 0], ft: [4, 0] } }), { log: (line) => lines.push(line) });
+  const keys = report.signals.map((s) => `${s.team}|${s.optionId}`);
+  assert.ok(keys.includes(`${A}|CS_6-0`), 'missed 2 seasons, percentile 10 (band 0 needs 2), still open');
+  assert.ok(!keys.includes(`${A}|CS_5-0`), 'percentile 30 is band 1: needs 3 seasons');
+  assert.ok(!keys.includes(`${A}|CS_4-0`), 'a 4-0 already showed up this season');
+  assert.equal(report.signals.find((s) => s.optionId === 'CS_6-0').stake, 500);
   assert.ok(lines.some((line) => /SIGNAL/.test(line)));
-  assert.ok(lines.some((line) => /CONDITION: percentile 10 is below 20, which needs 2 completed season/.test(line)));
 });
 
 test('without saved percentiles there is no signal, only a count and a hint', async () => {
@@ -88,26 +87,21 @@ test('without saved percentiles there is no signal, only a count and a hint', as
   assert.ok(lines.some((line) => /pull-odds/.test(line)));
 });
 
-test('a window that does not show week 1 saves nothing; every new signal goes into paper-log.ndjson and later gets its outcome', async () => {
+test('a window that does not show week 1 saves nothing, and every signal is written to signals-log.ndjson', async () => {
   const dir = dirOf();
-  const T1 = epl.teams[0];
   const mid = await run(dir, cards('S1', 20, 29));
   assert.equal(mid.leagues.epl.added, 0, 'weeks 20-29 are not saved: week 1 was never seen');
   assert.ok(!fs.existsSync(path.join(dir, 'results-epl.ndjson')));
-  savePercentiles(dir, { [T1]: { HTFT_1X: 10 } });
+  savePercentiles(dir, { [A]: { 'CS_6-0': 10 } });
   await run(dir, cards('S1', 1, 38));
   await run(dir, cards('S2', 1, 38));
-  const first = await run(dir, cards('S3', 1, 3));
-  assert.ok(first.signals.some((signal) => signal.team === T1 && signal.isNew));
-  const again = await run(dir, cards('S3', 1, 6));
-  assert.ok(again.signals.some((signal) => signal.team === T1 && !signal.isNew), 'still a signal, but not logged twice');
-  const read = () => fs.readFileSync(path.join(dir, 'paper-log.ndjson'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-  assert.equal(read().filter((row) => row.event === 'FIRED' && row.team === T1).length, 1);
-  assert.equal(read()[0].percentileRange, 'below 20');
-  await run(dir, cards('S3', 1, 38));   // the season ends and T1 never had a 1X
-  assert.ok(read().some((row) => row.event === 'MISS' && row.team === T1));
-  const { paperReport } = require('./runCycle');
-  assert.match(paperReport({ dir }).join('\n'), /1 fired, 0 HIT, 1 MISS/);
+  const report = await run(dir, cards('S3', 1, 3));
+  assert.ok(report.signals.length >= 1);
+  const lines = fs.readFileSync(path.join(dir, 'signals-log.ndjson'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const row = lines.find((entry) => entry.optionId === 'CS_6-0' && entry.team === A);
+  assert.equal(row.percentileRange, '0-20');
+  assert.equal(row.seasonsNeeded, 2);
+  assert.equal(row.stake, 500);
 });
 
 test('upload (the U key) sends only the rounds the backend does not have, and the tally; a second upload sends nothing new', async () => {
@@ -189,15 +183,35 @@ test('a league that cannot be read is reported and left alone; the others are st
   assert.ok(!fs.existsSync(path.join(dir, 'tally-laliga.json')));
 });
 
-test('a signal tells the owner its percentile, which tier it is in and how many seasons it needed', () => {
+test('the percentile bands grow: 0-20 = 2 seasons, 20-38 = 3, 38-69 = 4, 69-121 = 5 ... (scheme B in rules.json)', () => {
+  const { bandRange } = require('./signals');
+  const { ruleFor } = require('./rulesEngine');
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map((band) => bandRange(band, rules)), ['0-20', '20-38', '38-69', '69-121', '121-209', '209-359']);
+  for (const [percentile, seasons, range, stake] of [[10, 2, '0-20', 500], [20, 2, '0-20', 500], [20.1, 3, '20-38', 1000], [38, 3, '20-38', 1000], [38.5, 4, '38-69', 1500], [69, 4, '38-69', 1500], [70, 5, '69-121', 2000], [121, 5, '69-121', 2000], [122, 6, '121-209', 2500], [2260, 11, '1788-3044', 2500]]) {
+    const rule = ruleFor(percentile, rules);
+    assert.equal(rule.seasons, seasons, `percentile ${percentile}`);
+    assert.equal(rule.bandRange, range, `percentile ${percentile}`);
+    assert.equal(rule.stake, stake, `percentile ${percentile}`);
+    assert.equal(require('./signals').bandRange(rule.band, rules), range);
+  }
+});
+
+test('the big teams\' 6-0 is capped at 10 seasons in the three domestic leagues, never in Champions, and other teams are not capped', () => {
   const { computeSignals, describeSignal } = require('./signals');
-  const t = newTally(epl);
-  t.season = 3; t.lastWeek = 5; t.current = { closed: false };
-  t.teams[A] = { missed: { HTFT_1X: 3 }, pending: ['HTFT_1X'] };
-  const high = computeSignals({ tally: t, league: epl, percentiles: { [A]: { HTFT_1X: 300 } }, rules });
-  assert.equal(high.signals.length, 1);
-  assert.match(describeSignal(high.signals[0]).join('\n'), /percentile 300 is 20 and above, which needs 3 completed season/);
-  t.teams[A].missed.HTFT_1X = 2;
-  assert.equal(computeSignals({ tally: t, league: epl, percentiles: { [A]: { HTFT_1X: 300 } }, rules }).signals.length, 0, '2 seasons are not enough above 20');
-  assert.equal(computeSignals({ tally: t, league: epl, percentiles: { [A]: { HTFT_1X: 12 } }, rules }).signals.length, 1, 'but they are enough below 20');
+  const makeTally = (league, team, missed) => { const t = newTally(league); t.season = 11; t.lastWeek = 5; t.current = { closed: false }; t.teams[team] = { missed: { 'CS_6-0': missed }, pending: ['CS_6-0'] }; return t; };
+  const run = (league, team, missed, percentile) => computeSignals({ tally: makeTally(league, team, missed), league, percentiles: { [team]: { 'CS_6-0': percentile } }, rules });
+  const [laligaLeague] = resolveLeagues('laliga');
+  const [champions] = resolveLeagues('champions');
+  // percentile 2260 (a typical 6-0) sits in band 9 and would need 11 seasons; a listed team needs only 10
+  const liv = run(epl, 'LIV', 10, 2260);
+  assert.equal(liv.signals.length, 1);
+  assert.equal(liv.signals[0].seasons, 10);
+  assert.match(describeSignal(liv.signals[0]).join('\n'), /CONDITION: percentile 2260 is in the 1788-3044 range|CONDITION: percentile 2260 is in the \d+-\d+ range, which needs 10/);
+  assert.match(describeSignal(liv.signals[0]).join('\n'), /capped at 10 seasons/);
+  assert.equal(run(epl, 'LIV', 9, 2260).signals.length, 0, '9 seasons is not enough');
+  assert.equal(run(epl, 'EVE', 10, 2260).signals.length, 0, 'Everton is not a listed team: it needs its full band');
+  assert.equal(run(laligaLeague, 'RMA', 10, 2260).signals.length, 1);
+  assert.equal(run(champions, 'RMA', 10, 2260).signals.length, 0, 'Champions is excluded from the special rule');
+  // a low percentile needs fewer seasons than the cap: the lower number wins
+  assert.equal(run(epl, 'ARS', 2, 10).signals.length, 1);
 });
