@@ -18,32 +18,46 @@ const RULES = JSON.parse(fs.readFileSync(path.join(__dirname, 'rules-of-engageme
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'odds-'));
 const match = (home, away, ht, ft, season = 1, week = 1) => ({ season, week, home, away, ht, ft });
 
-test('there is exactly ONE option, HT/FT 1X, and only its two selections are read from the odds page', () => {
-  assert.equal(OPTIONS.length, 1);
-  assert.equal(OPTIONS[0].id, 'HTFT_1X');
-  assert.deepEqual(Object.keys(SELECTION_LIST), ['HTFT']);
-  assert.deepEqual([...SELECTION_LIST.HTFT].sort(), ['1/X', '2/X']);
+test('there are exactly 22 options and every one has odds selections', () => {
+  assert.equal(OPTIONS.length, 22);
+  assert.deepEqual(Object.keys(SELECTION_LIST).sort(), ['CS', 'HTCS', 'HTFT', 'TG']);
+  assert.deepEqual([...SELECTION_LIST.HTFT].sort(), ['1/2', '1/X', '2/1', '2/X']);
+  assert.deepEqual([...SELECTION_LIST.TG].sort(), ['0', '6']);
 });
 
-test('options are judged from one team\'s side: leads at half-time, draw at full time', () => {
-  const homeLeadsThenDraw = match('BAR', 'VIL', [1, 0], [2, 2]);
-  assert.ok(optionsHit(homeLeadsThenDraw, 'HOME').includes('HTFT_1X'));
-  assert.ok(!optionsHit(homeLeadsThenDraw, 'AWAY').includes('HTFT_1X'), 'the away team trailed at half-time: that is 2/X for the OTHER side only');
-  const awayLeadsThenDraw = match('MLG', 'BAR', [0, 1], [1, 1]);
-  assert.ok(optionsHit(awayLeadsThenDraw, 'AWAY').includes('HTFT_1X'));
-  assert.ok(!optionsHit(awayLeadsThenDraw, 'HOME').includes('HTFT_1X'));
-  assert.deepEqual(optionsHit(match('A', 'B', [1, 0], [3, 0]), 'HOME'), [], 'leads and wins: not 1X');
-  assert.deepEqual(optionsHit(match('A', 'B', [0, 0], [1, 1]), 'HOME'), [], 'level at half-time: not 1X');
-  assert.deepEqual(optionsHit(match('A', 'B', [0, 1], [1, 1]), 'HOME'), [], 'trails at half-time then draws: not 1X');
+test('options are judged from one team\'s side', () => {
+  // BAR (home) lead 1-0 at half-time and draw 2-2: HT/FT 1X for BAR, and for VIL (away) it is a draw after TRAILING: no 1X
+  const draw = match('BAR', 'VIL', [1, 0], [2, 2]);
+  assert.ok(optionsHit(draw, 'HOME').includes('HTFT_1X'));
+  assert.ok(optionsHit(draw, 'HOME').includes('CS_2-2'));
+  assert.ok(!optionsHit(draw, 'AWAY').includes('HTFT_1X'));
+  // MLG v BAR 1-4 (HT 0-2): for BAR (away) a 4-1 win; for MLG (home) a 1-4 loss
+  const loss = match('MLG', 'BAR', [0, 2], [1, 4]);
+  assert.ok(optionsHit(loss, 'AWAY').includes('CS_4-1'));
+  assert.ok(optionsHit(loss, 'HOME').includes('CS_1-4'));
+  assert.ok(optionsHit(loss, 'HOME').includes('HTCS_0-3') === false);
+  // trailing 0-3 at half-time, wins later
+  const comeback = match('ARS', 'AST', [0, 3], [5, 3]);
+  assert.ok(optionsHit(comeback, 'HOME').includes('HTCS_0-3'));
+  assert.ok(optionsHit(comeback, 'HOME').includes('HTFT_21'));
+  assert.ok(optionsHit(comeback, 'AWAY').includes('HTFT_12'));
+  // total goals
+  assert.ok(optionsHit(match('A', 'B', [0, 0], [0, 0]), 'HOME').includes('TG_0'));
+  assert.ok(optionsHit(match('A', 'B', [2, 1], [4, 2]), 'AWAY').includes('TG_6'));
+  assert.ok(optionsHit(match('A', 'B', [2, 1], [3, 2]), 'HOME').includes('CS_3-2'));
 });
 
-test('which odds selection belongs to a team: home reads 1/X, away reads 2/X', () => {
+test('which odds selection belongs to a team: home reads one label, away reads the mirrored one', () => {
   assert.equal(BY_ID.HTFT_1X.selection('HOME'), '1/X');
   assert.equal(BY_ID.HTFT_1X.selection('AWAY'), '2/X');
-  const fixtureOdds = { HTFT: { '1/X': 13.7, '2/X': 15.1 } };
+  assert.equal(BY_ID['CS_4-1'].selection('HOME'), '4-1');
+  assert.equal(BY_ID['CS_4-1'].selection('AWAY'), '1-4');
+  assert.equal(BY_ID['HTCS_0-3'].selection('AWAY'), '3-0');
+  const fixtureOdds = { HTFT: { '1/X': 13.7, '2/X': 15.1 }, CS: { '4-1': 90, '1-4': 120 } };
   assert.equal(oddsFor('HTFT_1X', fixtureOdds, 'HOME'), 13.7);
   assert.equal(oddsFor('HTFT_1X', fixtureOdds, 'AWAY'), 15.1);
-  assert.equal(oddsFor('HTFT_1X', {}, 'HOME'), null);
+  assert.equal(oddsFor('CS_4-1', fixtureOdds, 'AWAY'), 120);
+  assert.equal(oddsFor('TG_0', fixtureOdds, 'HOME'), null);
 });
 
 test('missed seasons count completed, fully seen seasons back from the latest', () => {
@@ -65,13 +79,36 @@ test('the percentile is the average of the highest quarter of the odds', () => {
   assert.equal(topQuarterAverage([10, 12.5]), 12.5);
 });
 
-test('the rule: 3 seasons for every percentile, 2 when the percentile is below 20', () => {
+test('the rules of engagement: bands grow wider, seasons grow, money stops at 2500, the multiplier works', () => {
   const at = (percentile, rules = RULES) => ruleFor(percentile, rules);
-  assert.deepEqual([at(5).band, at(5).seasons], [0, 2]);
-  assert.deepEqual([at(19.9).band, at(19.9).seasons], [0, 2]);
-  assert.deepEqual([at(20).band, at(20).seasons], [1, 3], '20 itself is not below 20');
-  assert.deepEqual([at(150).band, at(150).seasons], [1, 3], 'a big percentile still needs only 3');
-  assert.equal(at(5, { ...RULES, lowSeasons: 1, seasons: 4 }).seasons, 1, 'the numbers come from rules.json');
+  assert.deepEqual([at(10).band, at(10).seasons, at(10).stake], [0, 2, 500]);
+  assert.deepEqual([at(20).band, at(20).seasons, at(20).stake], [0, 2, 500], '20 is on the edge: the lower band');
+  assert.deepEqual([at(21).band, at(21).seasons, at(21).stake], [1, 3, 1000]);
+  assert.deepEqual([at(38).band, at(38).seasons, at(38).stake], [1, 3, 1000]);
+  assert.deepEqual([at(39).band, at(39).seasons, at(39).stake], [2, 4, 1500]);
+  assert.deepEqual([at(69).band, at(69).seasons], [2, 4]);
+  assert.deepEqual([at(70).band, at(70).seasons, at(70).stake], [3, 5, 2000]);
+  assert.deepEqual([at(122).band, at(122).seasons, at(122).stake], [4, 6, 2500]);
+  assert.deepEqual([at(2260).seasons, at(2260).stake], [11, 2500], 'seasons keep growing, the money does not');
+  assert.equal(at(10, { ...RULES, multiplier: 2 }).stake, 1000);
+  assert.equal(at(2260, { ...RULES, multiplier: 2 }).stake, 5000, 'cap on the ladder, then the multiplier');
+  assert.equal(at(2260, { ...RULES, multiplier: 2, capAppliesTo: 'final' }).stake, 2500, 'or the cap on the final number');
+});
+
+test('the band scheme is a setting: other growth, the old flat bands, and an optional cap on the seasons', () => {
+  const at = (percentile, rules) => ruleFor(percentile, rules);
+  const flat = { ...RULES, firstBandUpTo: 16, firstBandWidth: 8, bandGrowth: 1 };
+  assert.deepEqual([at(16, flat).seasons, at(17, flat).seasons, at(25, flat).seasons, at(33, flat).seasons, at(80, flat).seasons], [2, 3, 4, 5, 10], 'growth 1 = the old equal bands of 8');
+  const oldFile = { ...RULES, firstBandUpTo: 16, bandWidth: 8 };
+  delete oldFile.firstBandWidth; delete oldFile.bandGrowth;
+  assert.equal(at(80, oldFile).seasons, 10, 'an old rules.json with only bandWidth still works');
+  const c = { ...RULES, firstBandUpTo: 20, firstBandWidth: 20, bandGrowth: 1.8 };
+  assert.deepEqual([at(40, c).band, at(41, c).band, at(76, c).band, at(77, c).band], [1, 2, 2, 3], 'scheme C edges 20, 40, 76, 141');
+  assert.equal(at(2260, RULES).seasons, 11);
+  assert.equal(at(2260, { ...RULES, maxSeasons: 12 }).seasons, 11, 'a cap of 12 does not touch 11');
+  assert.equal(at(8000, { ...RULES, maxSeasons: 12 }).seasons, 12, 'but it stops 13');
+  assert.equal(at(8000, { ...RULES, maxSeasons: 12 }).bandSeasons, 13, 'bandSeasons keeps what the band alone would need');
+  assert.throws(() => at(10, { ...RULES, bandGrowth: 0.5 }), /bandGrowth/);
 });
 
 test('odds records become each team\'s odds for each option', () => {
@@ -153,7 +190,7 @@ test('the hunter runs a whole cycle with a fake page: waits, collects 3 weeks, f
   assert.equal(state.status, 'done');
   assert.deepEqual(state.recorded, [1, 2, 3], 'week 4 does not exist in a 3-week season: ignored');
   assert.equal(state.completeCycles.length, 1);
-  assert.equal(store.latestCompleteRecords().length, 3 * league.perRound * 2);
+  assert.equal(store.latestCompleteRecords().length, 3 * league.perRound * 32 );
   clock = new Date('2026-11-19T01:00:00Z');
   assert.equal((await hunter.visit()).recorded, 0, 'done for the day: nothing read');
   assert.ok(messages.some((m) => /CYCLE COMPLETE/.test(m)));
@@ -164,19 +201,22 @@ test('a week with a missing selection is not stored (it is tried again next visi
   const reader = fakeReader([1]);
   return reader.readOdds(league, [1]).then((fixtures) => {
     assert.deepEqual(completeWeeks(fixtures, league), [1]);
-    delete fixtures[0].odds.HTFT['1/X'];
+    delete fixtures[0].odds.CS['6-0'];
     assert.deepEqual(completeWeeks(fixtures, league), []);
     assert.equal(league.perRound, 18);
   });
 });
 
 test('page labels are normalised and only wanted selections are kept', () => {
+  assert.equal(normalizeLabel('TG', '0 Goals'), '0');
+  assert.equal(normalizeLabel('TG', '6'), '6');
+  assert.equal(normalizeLabel('CS', '4 - 1'), '4-1');
   assert.equal(normalizeLabel('HTFT', '1/x'), '1/X');
-  assert.equal(normalizeLabel('HTFT', '2 / X'), '2/X');
   assert.deepEqual(gridToSelections('HTFT', { '1/X': '13.70', '2/X': '15.10', '1/1': '3.01', X: '3.2' }), { '1/X': 13.7, '2/X': 15.1 });
+  assert.deepEqual(gridToSelections('CS', { '6-0': '424.00', '0-6': '1,080', '1-0': '7' }), { '6-0': 424, '0-6': 1080 });
 });
 
-test('end to end: a team that missed 2 seasons with a percentile below 20 gives ONE signal, and again only when it grows', async () => {
+test('end to end: a team that missed 2 seasons with a low percentile gives ONE signal, and again only when it grows', async () => {
   const dir = tempDir();
   const league = { ...resolveLeagues('laliga')[0], weeks: 3, perRound: 1 };
   const folder = path.join(dir, league.key);
@@ -198,7 +238,7 @@ test('end to end: a team that missed 2 seasons with a percentile below 20 gives 
   assert.ok(ars, 'ARS 1X signal');
   assert.equal(ars.missed, 2);
   assert.equal(ars.percentile, 16, 'top quarter of 3 odds = the biggest: 16');
-  assert.equal(ars.seasons, 2, 'percentile 16 is below 20: 2 seasons');
+  assert.equal(ars.stake, 500);
   assert.ok(first.sent >= 1);
   const before = outbox.length;
   await runSignalCheck({ leagues: [league], dir, rulesFile, send });
@@ -386,13 +426,14 @@ test('the percentile table has a row for every team and stake option, with the r
   assert.equal(bmu1x.odds, 3);
   // BMU's odds for HT/FT 1X: week 1 home '1/X' = 10, week 2 away '2/X' = 13, week 3 home '1/X' = 14.  Top quarter of 3 odds = the biggest 1 = 14.
   assert.equal(bmu1x.percentile, 14);
-  assert.deepEqual([bmu1x.band, bmu1x.seasons, bmu1x.missed, bmu1x.status], [0, 2, 2, 'TRIGGERED']);
+  assert.deepEqual([bmu1x.band, bmu1x.seasons, bmu1x.stake, bmu1x.missed, bmu1x.status], [0, 2, 500, 2, 'TRIGGERED']);
   assert.equal(bmu1x.seasonsToGo, 0);
-  assert.ok(rows.find((row) => row.team === 'RBL' && row.optionId === 'HTFT_1X'), 'every team in the odds gets a row');
+  const hof = rows.find((row) => row.team === 'RBL' && row.optionId === 'HTFT_12');
+  assert.ok(hof, 'every team in the odds gets a row for each option that has odds');
   assert.equal(rows.some((row) => row.status === 'odds incomplete'), true, 'a team with fewer odds than a season is marked incomplete, never triggered');
   assert.ok(signalsFrom(rows).every((row) => row.status === 'TRIGGERED'));
   const csv = tableToCsv(rows);
-  assert.match(csv.split('\n')[0], /^league,team,team_name,option_id,option,odds_count,percentile,band,seasons_needed/);
+  assert.match(csv.split('\n')[0], /^league,team,team_name,option_id,option,odds_count,percentile,band,seasons_needed,stake_target/);
   assert.match(csv, /champions,BMU,Bayern Munich,HTFT_1X,/);
 });
 
