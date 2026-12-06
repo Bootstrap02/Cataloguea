@@ -10,7 +10,7 @@
 //   pullPercentiles  download the odds percentiles that the odds collector (Catalogueb) uploaded
 const fs = require('node:fs');
 const path = require('node:path');
-const { newTally, applyCard } = require('./tally');
+const { newTally, applyCard, streakSummary } = require('./tally');
 const { computeSignals, describeSignal } = require('./signals');
 const { resolveLeagues } = require('./leagues');
 const paper = require('./paperTrack');
@@ -35,6 +35,46 @@ function unsentCounts(dir, leagues) {
     out[league.key] = Math.max(0, readLines(f.results).length - (readJson(f.sync, { uploadedLines: 0 }).uploadedLines || 0));
   }
   return out;
+}
+
+// "1 season: 87, 2 seasons: 132, 3+: 4" from { 1: 87, 2: 132, 5: 4 }
+const streakText = (streaks) => {
+  const get = (n) => streaks[n] || 0;
+  const more = Object.entries(streaks).filter(([n]) => Number(n) >= 3).reduce((sum, [, count]) => sum + count, 0);
+  return `missed 1 season in a row: ${get(1)} | 2 seasons: ${get(2)} | 3 or more: ${more}`;
+};
+const gapText = (weeks) => {
+  const ranges = [];
+  for (const week of weeks) { const last = ranges[ranges.length - 1]; if (last && week === last[1] + 1) last[1] = week; else ranges.push([week, week]); }
+  return ranges.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(', ');
+};
+
+// WHERE A LEAGUE STANDS right now, for the owner: how long the unbroken run of counted seasons is, how many team-options sit on each
+// miss streak, and how far the closest ones are from a signal (needs the percentiles).
+function standing(tally, league, percentiles, rules) {
+  const found = computeSignals({ tally, league, percentiles, rules, minMissed: 1 });
+  const away = { 1: 0, 2: 0, 3: 0 };
+  for (const item of found.waiting) away[Math.min(item.seasonsToGo, 3)] += 1;
+  const summary = streakSummary(tally);
+  return { season: tally.season, week: tally.lastWeek, weeks: league.weeks, chain: tally.chain || 0, tracked: summary.tracked, streaks: summary.streaks, ready: found.signals.length, away, noPercentile: found.noOdds.length };
+}
+function standingLines(key, s) {
+  const lines = [`  ${key}: season ${s.season}, week ${s.week}/${s.weeks} | counted seasons in a row: ${s.chain} | ${streakText(s.streaks)}`];
+  lines.push(`       signals now: ${s.ready} | 1 season away from a signal: ${s.away[1]} | 2 seasons away: ${s.away[2]} | 3 or more away: ${s.away[3]}${s.noPercentile ? ` | no percentile: ${s.noPercentile}` : ''}`);
+  if (s.chain < 2) lines.push(`       (a streak of 2 needs two counted seasons in a row; this league has ${s.chain} so far)`);
+  return lines;
+}
+// the same numbers from the saved files, no browser (bash run.sh status)
+function statusReport({ dir, leagues, rules }) {
+  const stored = readJson(path.join(dir, 'percentiles.json'), null);
+  const lines = ['WHERE THINGS STAND (from what is saved on this computer)'];
+  if (!stored) lines.push('  No percentiles are saved here yet (bash run.sh pull-odds), so only the miss streaks can be shown.');
+  for (const league of leagues) {
+    const local = loadTally(dir, league);
+    if (!local.exists) { lines.push(`  ${league.key}: nothing recorded yet.`); continue; }
+    lines.push(...standingLines(league.key, standing(local.tally, league, stored?.leagues?.[league.key]?.percentiles, rules)));
+  }
+  return lines;
 }
 
 async function runCycle({ leagues, readLeague, dir, rules, log = console.log, now = () => new Date() }) {
@@ -63,8 +103,8 @@ async function runCycle({ leagues, readLeague, dir, rules, log = console.log, no
     for (const event of events) {
       if (event.type === 'gap') log(`  [${league.key}] GAP: weeks ${event.from}-${event.to} were missed (the window moved on). This season cannot count as a miss.`);
       if (event.type === 'season-started') log(`  [${league.key}] season ${event.season} begins${event.partial ? ` at week ${event.firstWeek}: seen only from the middle, so it will not count` : ''}.`);
-      if (event.type === 'season-counted') log(`  [${league.key}] season ${event.season} finished and COUNTS${event.chained ? '' : ' (a new count starts here)'}.`);
-      if (event.type === 'season-not-counted') log(`  [${league.key}] season ${event.season} finished but does NOT count (${event.partial ? 'started after week 1' : 'weeks were missing'}).`);
+      if (event.type === 'season-counted') log(`  [${league.key}] SEASON ${event.season} REPORT: COUNTED (${event.chain} counted season${event.chain === 1 ? '' : 's'} in a row${event.chained ? '' : ': a new run of seasons starts here'}). ${event.missedThisSeason} of ${event.summary.tracked} team-options never happened this season. Now ${streakText(event.summary.streaks)}.`);
+      if (event.type === 'season-not-counted') log(`  [${league.key}] SEASON ${event.season} REPORT: NOT counted, ${event.partial ? 'it was not seen from week 1' : event.gapWeeks.length ? `weeks ${gapText(event.gapWeeks)} were never seen (a run came too late for the window)` : 'it was not seen to its last week'}. The miss streaks start again from the next clean season.`);
     }
 
     // saved on this computer, nothing else
@@ -97,8 +137,13 @@ async function runCycle({ leagues, readLeague, dir, rules, log = console.log, no
     log(`*** ${report.signals.length} SIGNAL(S) READY TO PLACE ***\u0007`);
     for (const signal of report.signals) for (const line of describeSignal(signal)) log(line);
   } else log('No signal this time.');
-  if (report.waiting) log(`${report.waiting} option(s) have missed some seasons but not enough for their percentile yet.`);
-  if (report.noOdds) log(`${report.noOdds} option(s) have missed 2+ seasons but have no percentile saved here.`);
+  log('WHERE THINGS STAND');
+  for (const league of leagues) {
+    if (report.failed.includes(league.key)) continue;
+    const mine = loadTally(dir, league);
+    if (!mine.exists) continue;
+    for (const line of standingLines(league.key, standing(mine.tally, league, stored?.leagues?.[league.key]?.percentiles, rules))) log(line);
+  }
   if (report.failed.length) log(`NOT READ this time: ${report.failed.join(', ')}. Run again soon: the window keeps only about 30 minutes.`);
   if (report.paper.added.length) {   // a permanent record of every entry point, written once, when the signal first shows in a season, with its conditions
     fs.appendFileSync(path.join(dir, 'signals-log.ndjson'), `${report.paper.added.map((entry) => JSON.stringify({ at: entry.firedAt, league: entry.league, team: entry.team, teamName: entry.teamName, option: entry.option, optionId: entry.optionId, percentile: entry.percentile, percentileRange: entry.bandRange, band: entry.band, seasonsNeeded: entry.seasonsNeeded, seasonsMissed: entry.seasonsMissed, season: entry.season, week: entry.firedWeek, weeksLeft: entry.weeksLeft, stake: entry.stake, baseStake: entry.base, multiplier: entry.multiplier, special: entry.special })).join('\n')}\n`);
@@ -206,4 +251,4 @@ function sixNilReport({ dir, rules }) {
   return lines;
 }
 
-module.exports = { sixNilReport, runCycle, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts, loadTally };
+module.exports = { statusReport, sixNilReport, runCycle, uploadAll, pullAll, pullPercentiles, clearLocal, unsentCounts, loadTally };

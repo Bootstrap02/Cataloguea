@@ -15,8 +15,8 @@ function specialCap(rules, leagueKey, team, optionId) {
   return null;
 }
 
-function computeSignals({ tally, league, percentiles, rules }) {
-  const open = actionable(tally, league, { minMissed: rules.firstBandSeasons });
+function computeSignals({ tally, league, percentiles, rules, minMissed = rules.firstBandSeasons }) {
+  const open = actionable(tally, league, { minMissed });
   const signals = [];
   const waiting = [];
   const noOdds = [];
