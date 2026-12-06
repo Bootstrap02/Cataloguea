@@ -215,3 +215,55 @@ test('the big teams\' 6-0 is capped at 10 seasons in the three domestic leagues,
   // a low percentile needs fewer seasons than the cap: the lower number wins
   assert.equal(run(epl, 'ARS', 2, 10).signals.length, 1);
 });
+
+// ---------- season reports: what the owner reads at the end of every season ----------
+const { statusReport } = require('./runCycle');
+
+test('at the end of a season the run says how many team-options never happened that season, and the streaks', async () => {
+  const dir = dirOf();
+  const lines = [];
+  await run(dir, cards('S1', 1, 38), { log: (line) => lines.push(line) });
+  const report = lines.find((line) => /SEASON 1 REPORT/.test(line));
+  assert.ok(report, 'a season report is printed when the season ends');
+  assert.match(report, /COUNTED \(1 counted season in a row\)/);
+  assert.match(report, /\d+ of 440 team-options never happened this season/);
+  assert.match(report, /missed 1 season in a row: \d+ \| 2 seasons: 0 \| 3 or more: 0/);
+  const count = Number(/(\d+) of 440/.exec(report)[1]);
+  assert.ok(count > 300, 'every match here is 1-1, so almost every option missed');
+});
+
+test('two seasons in a row: the second report shows streaks of 2, and the standing line shows the chain', async () => {
+  const dir = dirOf();
+  const lines = [];
+  await run(dir, cards('S1', 1, 38));
+  await run(dir, cards('S2', 1, 38), { log: (line) => lines.push(line) });
+  const report = lines.find((line) => /SEASON 2 REPORT/.test(line));
+  assert.match(report, /COUNTED \(2 counted seasons in a row\)/);
+  assert.match(report, /2 seasons: [1-9]\d*/);
+  const standingLine = lines.find((line) => /counted seasons in a row: 2/.test(line));
+  assert.ok(standingLine, 'the end-of-run standing shows 2 counted seasons in a row');
+});
+
+test('a season with missing weeks says exactly which weeks were never seen and that the streaks start again', async () => {
+  const dir = dirOf();
+  const lines = [];
+  await run(dir, cards('S1', 1, 38));
+  const incomplete = [...cards('S2', 25, 38), ...cards('S2', 1, 10)];   // newest first, like the window: weeks 11-24 are missing
+  await run(dir, incomplete, { log: (line) => lines.push(line) });
+  const report = lines.find((line) => /SEASON 2 REPORT/.test(line));
+  assert.match(report, /NOT counted, weeks 11-24 were never seen/);
+  assert.match(report, /start again from the next clean season/);
+});
+
+test('status shows the same numbers from the saved files, and says how far options are from a signal', async () => {
+  const dir = dirOf();
+  const [T1] = epl.teams;
+  savePercentiles(dir, { [T1]: { HTFT_1X: 10 } });
+  await run(dir, cards('S1', 1, 38));
+  await run(dir, cards('S2', 1, 38));
+  await run(dir, cards('S3', 1, 3));
+  const text = statusReport({ dir, leagues: [epl], rules }).join('\n');
+  assert.match(text, /epl: season 3, week 3\/38 \| counted seasons in a row: 2/);
+  assert.match(text, /2 seasons: [1-9]\d*/);
+  assert.match(text, /signals now: \d+ \| 1 season away from a signal: \d+/);
+});

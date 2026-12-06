@@ -10,7 +10,7 @@ const { OPTIONS, optionsHit } = require('./options');
 const OPTION_IDS = OPTIONS.map((option) => option.id);
 
 function newTally(league) {
-  return { league: league.key, weeks: league.weeks, season: 0, leagueId: null, lastWeek: 0, current: null, lastCleanSeason: 0, teams: {} };
+  return { league: league.key, weeks: league.weeks, season: 0, leagueId: null, lastWeek: 0, current: null, lastCleanSeason: 0, chain: 0, teams: {} };
 }
 
 function startSeason(tally, league, card, now) {
@@ -22,6 +22,17 @@ function startSeason(tally, league, card, now) {
   }
 }
 
+// How many team-options each streak length holds: { 1: 87, 2: 132, ... } = "missed that many completed seasons in a row".
+function streakSummary(tally) {
+  const streaks = {};
+  let tracked = 0;
+  for (const entry of Object.values(tally.teams)) {
+    tracked += OPTION_IDS.length;
+    for (const n of Object.values(entry.missed)) streaks[n] = (streaks[n] || 0) + 1;
+  }
+  return { tracked, streaks, withAMiss: Object.values(streaks).reduce((a, b) => a + b, 0) };
+}
+
 function finishSeason(tally, now) {
   const season = tally.current;
   if (!season || season.closed) return null;
@@ -29,8 +40,9 @@ function finishSeason(tally, now) {
   season.endedAt = now().toISOString();
   const clean = season.complete && !season.partial && season.gaps.length === 0;
   const closing = { season: tally.season, startedAt: season.startedAt, complete: season.complete, gapWeeks: [...season.gaps] };
-  if (!clean) return { type: 'season-not-counted', ...closing, partial: season.partial, gaps: season.gaps.length };
+  if (!clean) { tally.chain = 0; return { type: 'season-not-counted', ...closing, partial: season.partial, gaps: season.gaps.length }; }
   const chained = tally.lastCleanSeason === tally.season - 1;
+  const missedThisSeason = Object.values(tally.teams).reduce((sum, entry) => sum + entry.pending.length, 0);   // never happened in this season
   for (const entry of Object.values(tally.teams)) {
     const before = chained ? entry.missed : {};
     const after = {};
@@ -38,7 +50,9 @@ function finishSeason(tally, now) {
     entry.missed = after;                                                  // an option that hit goes back to 0 (left out)
   }
   tally.lastCleanSeason = tally.season;
-  return { type: 'season-counted', ...closing, chained };
+  tally.chain = chained ? (tally.chain || 0) + 1 : 1;
+  const summary = streakSummary(tally);
+  return { type: 'season-counted', ...closing, chained, chain: tally.chain, missedThisSeason, summary };
 }
 
 // card: { leagueId, week, rows: [{ home, away, ht:[h,a], ft:[h,a] }] }, cards oldest first. Mutates the tally.
@@ -112,4 +126,4 @@ function actionable(tally, league, { minMissed = 2 } = {}) {
   return list.sort((a, b) => b.missed - a.missed || a.team.localeCompare(b.team));
 }
 
-module.exports = { OPTION_IDS, newTally, applyCard, applyCards, finishSeason, actionable };
+module.exports = { streakSummary, OPTION_IDS, newTally, applyCard, applyCards, finishSeason, actionable };

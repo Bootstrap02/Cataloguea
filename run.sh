@@ -11,6 +11,7 @@ case "${1:-}" in
   paper)       exec bash start-results.sh paper ;;
   wipe)        exec bash start-results.sh wipe ;;
   export)      exec bash start-results.sh export ;;
+  status)      exec bash start-results.sh status ;;
   test)        exec node --test automation/observer/*.test.js ;;
-  *) echo "Use: bash run.sh results | show | upload | pull | pull-odds | percentiles | sixes | paper | wipe | export | test" ;;
+  *) echo "Use: bash run.sh results | show | upload | pull | pull-odds | percentiles | sixes | paper | wipe | export | status | test" ;;
 esac
